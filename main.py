@@ -201,9 +201,14 @@ def deliver_notification(payload: dict):
         "text": "\n".join(text_lines),
         "html": html_body,
     }
-    # Keep the internal notification address private by sending it as BCC.
-    if internal_recipient and internal_recipient.lower() != recipient.lower():
+    # Resend's testing sender can deliver only to the account owner's address.
+    # Enable the private secondary BCC only after the sending domain is verified
+    # and RESEND_DOMAIN_VERIFIED=true is set in the production environment.
+    domain_verified = os.getenv("RESEND_DOMAIN_VERIFIED", "").strip().lower() == "true"
+    if domain_verified and internal_recipient and internal_recipient.lower() != recipient.lower():
         body["bcc"] = [internal_recipient]
+    elif internal_recipient and internal_recipient.lower() != recipient.lower():
+        logger.warning("Secondary notification recipient held back until the Resend domain is verified")
     if payload.get("email"):
         body["reply_to"] = payload["email"]
     if payload.get("resume_content_base64") and payload.get("resume_filename"):
