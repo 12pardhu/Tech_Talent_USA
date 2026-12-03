@@ -1,0 +1,25 @@
+from matching import score_resume
+
+
+def test_exact_skill_match_includes_evidence():
+    result = score_resume(
+        "Built Python APIs using FastAPI and PostgreSQL in production.",
+        ["Python", "FastAPI", "Java"],
+    )
+    assert result["score"] == 67
+    assert result["matched"] == 2
+    assert result["not_identified"] == 1
+    assert result["skills"][0]["status"] == "Matched"
+    assert result["skills"][0]["evidence"]
+
+
+def test_partial_skill_is_not_reported_as_fully_matched():
+    result = score_resume("Experience with Azure cloud deployments.", ["Azure Kubernetes Service"])
+    assert result["skills"][0]["status"] == "Partially matched"
+    assert result["score"] == 50
+
+
+def test_missing_skill_is_not_asserted_absent():
+    result = score_resume("Built web applications.", ["Java"])
+    assert result["skills"][0]["status"] == "Not identified"
+    assert "not proof" in " ".join(result["limitations"])
