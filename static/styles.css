@@ -935,3 +935,113 @@ footer a:hover{color:var(--blue)}
   .reveal-ready{opacity:1;transform:none}
   nav.open a{animation:none}
 }
+
+
+/* Targeted screenshot fixes: accessible CTA contrast, compact process rows, and balanced career cards. */
+/* About + Career Areas closing CTA: replace low-contrast white-on-pale-blue text. */
+.profile-contact{
+  background:linear-gradient(120deg,#eef4fc 0%,#f5f8fc 100%);
+  border:1px solid #e2eaf4;
+  border-radius:16px;
+  color:var(--navy);
+}
+.profile-contact h2{
+  color:var(--navy)!important;
+  max-width:760px;
+}
+.profile-contact p{
+  color:#586b83!important;
+  max-width:760px;
+}
+.profile-contact .button.primary{
+  background:var(--blue);
+  color:#fff;
+  flex-shrink:0;
+}
+/* How We Work: make each action row a compact, consistent card. */
+.how-work-steps .how-work-list{
+  display:grid;
+  gap:12px;
+  max-width:980px;
+  margin:28px 0 0;
+  padding:0;
+  list-style:none;
+}
+.how-work-steps .how-work-list li{
+  display:flex;
+  align-items:center;
+  gap:16px;
+  min-height:76px;
+  margin:0;
+  padding:14px 18px;
+  border:1px solid #dce6f2;
+  border-radius:12px;
+  background:#fff;
+  color:var(--navy);
+  box-shadow:0 6px 18px #10274608;
+  font-size:15px;
+  line-height:1.5;
+}
+.how-work-steps .how-work-icon{
+  display:grid;
+  place-items:center;
+  flex:0 0 40px;
+  width:40px;
+  height:40px;
+  margin:0;
+  background:#edf4ff;
+  color:var(--blue);
+  font-size:20px;
+  font-weight:700;
+}
+.how-work-steps .how-work-list li>span:last-child{
+  min-width:0;
+}
+/* Homepage career-area cards: remove the oversized first-card span and empty panel. */
+.services .service-grid{
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  align-items:stretch;
+  gap:16px;
+}
+.services .service,
+.services .service:first-child,
+.services .service:nth-child(2),
+.services .service:nth-child(3){
+  grid-row:auto;
+  min-height:220px;
+  height:auto;
+  align-self:stretch;
+  padding:26px 24px 30px;
+}
+.services .service-symbol{
+  margin:20px 0 14px;
+}
+.services .service p{
+  max-width:38ch;
+  margin-bottom:0;
+}
+@media(max-width:900px){
+  .services .service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .services .service,
+  .services .service:first-child,
+  .services .service:nth-child(2),
+  .services .service:nth-child(3){min-height:205px}
+}
+@media(max-width:680px){
+  .profile-contact{
+    align-items:flex-start;
+    flex-direction:column;
+    padding:34px 24px;
+    gap:20px;
+  }
+  .profile-contact h2{font-size:clamp(28px,7vw,36px);line-height:1.12}
+  .profile-contact p{font-size:15px;line-height:1.65}
+  .how-work-steps .how-work-list{gap:10px;margin-top:22px}
+  .how-work-steps .how-work-list li{min-height:68px;padding:12px 14px;gap:12px;font-size:14px}
+  .how-work-steps .how-work-icon{flex-basis:36px;width:36px;height:36px}
+  .services .service-grid{grid-template-columns:1fr;gap:12px}
+  .services .service,
+  .services .service:first-child,
+  .services .service:nth-child(2),
+  .services .service:nth-child(3){min-height:0;padding:22px 22px 26px}
+}
