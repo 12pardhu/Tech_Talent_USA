@@ -274,3 +274,40 @@ def recruiter_resume(application_id: int, user=Depends(require_recruiter)):
 @router.get("/health")
 def recruitment_health():
     return {"status": "ok", "store": "isolated_local_sqlite", "real_candidate_data_enabled": False}
+
+
+@router.post("/recruiter/applications/{application_id}/analyze")
+def analyze_application(application_id: int, user=Depends(require_recruiter)):
+    """Run or retry deterministic resume parsing/matching for an authorized application."""
+    import json
+    from matching import extract_resume_text, score_resume
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT a.id,a.resume_name,a.resume_bytes,j.skills
+               FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE a.id=? AND j.created_by=?""",
+            (application_id, user["id"]),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    try:
+        text = extract_resume_text(row["resume_name"], row["resume_bytes"])
+        if not text.strip():
+            raise ValueError("No selectable text could be extracted.")
+        result = score_resume(text, json.loads(row["skills"]))
+        status = "analyzed"
+    except Exception:
+        result = {"engine": "deterministic-keyword-v1", "score": None, "skills": [],
+                  "limitations": ["Parsing failed or no selectable text was found. Manual review is required."]}
+        text = ""
+        status = "needs_manual_review"
+    with connect() as conn:
+        conn.execute(
+            "UPDATE applications SET resume_text=?,status=?,match_score=?,match_details=? WHERE id=?",
+            (text, status, result.get("score"), json.dumps(result), application_id),
+        )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "application.analyzed", "application", application_id, now_iso()),
+        )
+    return {"application_id": application_id, "status": status, "matching": result}
