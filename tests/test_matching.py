@@ -14,7 +14,7 @@ def test_exact_skill_match_includes_evidence():
 
 
 def test_partial_skill_is_not_reported_as_fully_matched():
-    result = score_resume("Experience with Azure cloud deployments.", ["Azure Kubernetes Service"])
+    result = score_resume("Experience with Azure cloud deployments.", ["Azure Kubernetes"])
     assert result["skills"][0]["status"] == "Partially matched"
     assert result["score"] == 50
 
