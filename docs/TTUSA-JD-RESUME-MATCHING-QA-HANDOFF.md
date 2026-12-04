@@ -10,7 +10,7 @@
 - Render plan: Free
 - Data store: dedicated SQLite file under /tmp (ephemeral; test data can disappear after restart/redeploy).
 
-**Use synthetic test candidate data only. Do not upload real candidate resumes, contact details, immigration/work authorization information, or other personal data.** The staging application endpoint requires the QA header `X-Staging-Test-Key`. The Apply page accepts the key provided by the test lead.
+**Use synthetic test candidate data only. Do not upload real candidate resumes, contact details, immigration/work authorization information, or other personal data.** Candidate submissions are public and do not require candidate accounts, sign-in, or a QA key. The staging service uses temporary storage, so use synthetic test data only.
 
 ## First-time recruiter setup
 
@@ -45,7 +45,7 @@
 
 ## Matching scope and interpretation
 
-The current implementation uses PDF/DOCX text extraction and an explainable keyword + common technology alias matcher. Its percentage is **required-skill coverage only**. It is not a semantic LLM/embedding model, does not verify skill proficiency or years of experience, and does not score project depth or work authorization. Treat every result as advisory and perform human review. No automated rejection or hiring decisions are permitted.
+Candidates submit profiles through the existing public **Submit Profile** form. They can optionally select a published job under **JD + Resume Match** to receive a private report link. No candidate login or account is required. The current implementation uses PDF/DOCX text extraction and an explainable keyword + common technology alias matcher. Its percentage is **required-skill coverage only**. It is not a semantic LLM/embedding model, does not verify skill proficiency or years of experience, and does not score project depth or work authorization. Treat every result as advisory and perform human review. No automated rejection or hiring decisions are permitted.
 
 ## Release gate
 
