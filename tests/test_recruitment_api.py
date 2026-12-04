@@ -21,6 +21,7 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
     monkeypatch.setattr(main, "SQLITE_PATH", str(tmp_path / "enquiries.sqlite3"))
     monkeypatch.setattr(main, "DATABASE_URL", None)
     monkeypatch.setenv("RECRUITMENT_SETUP_KEY", "setup-test-key-value-0123456789")
+    monkeypatch.setenv("RECRUITMENT_STAGING_MODE", "true")
 
     with TestClient(main.app) as client:
         setup = client.post("/api/v1/recruitment/setup", json={
