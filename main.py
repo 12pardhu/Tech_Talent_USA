@@ -126,6 +126,10 @@ def services_page():
 def process_page():
     return (ROOT / "static" / "how-we-work.html").read_text(encoding="utf-8")
 
+@app.get("/present-future", response_class=HTMLResponse)
+def present_future_page():
+    return (ROOT / "static" / "present-future.html").read_text(encoding="utf-8")
+
 @app.get("/contact", response_class=HTMLResponse)
 def contact_page():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
