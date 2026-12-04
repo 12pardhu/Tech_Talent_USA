@@ -12,6 +12,15 @@ def _resume_bytes():
     return stream.getvalue()
 
 
+def _jd_bytes():
+    stream = io.BytesIO()
+    doc = Document()
+    doc.add_paragraph("Python API Engineer")
+    doc.add_paragraph("Build and maintain scalable Python APIs using FastAPI and PostgreSQL.")
+    doc.save(stream)
+    return stream.getvalue()
+
+
 def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monkeypatch):
     import main
     import recruitment
@@ -37,6 +46,18 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         })
         assert login.status_code == 200
         headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+
+        parsed_jd = client.post(
+            "/api/v1/recruitment/jobs/parse", headers=headers,
+            files={"jd_file": ("python-role.docx", _jd_bytes(),
+                               "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert parsed_jd.status_code == 200, parsed_jd.text
+        assert "FastAPI" in parsed_jd.json()["extracted_text"]
+        assert client.post(
+            "/api/v1/recruitment/jobs/parse",
+            files={"jd_file": ("not-a-jd.txt", b"plain text", "text/plain")},
+        ).status_code == 401
 
         job = client.post("/api/v1/recruitment/jobs", headers=headers, json={
             "title": "Python API Engineer",
