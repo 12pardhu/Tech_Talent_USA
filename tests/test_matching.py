@@ -32,3 +32,9 @@ def test_common_technology_aliases_are_recognized():
     )
     assert result["score"] == 100
     assert all(item["status"] == "Matched" for item in result["skills"])
+
+
+def test_jd_skill_suggestions_only_include_recognized_terms():
+    from matching import suggest_jd_skills
+    skills = suggest_jd_skills("Seeking Python, FastAPI, PostgreSQL and AWS experience.")
+    assert skills == ["Python", "PostgreSQL", "AWS", "FastAPI"]
