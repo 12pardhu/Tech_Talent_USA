@@ -54,6 +54,7 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         )
         assert parsed_jd.status_code == 200, parsed_jd.text
         assert "FastAPI" in parsed_jd.json()["extracted_text"]
+        assert "FastAPI" in parsed_jd.json()["suggested_skills"]
         assert client.post(
             "/api/v1/recruitment/jobs/parse",
             files={"jd_file": ("not-a-jd.txt", b"plain text", "text/plain")},
