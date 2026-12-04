@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import re
 import secrets
+import socket
 import sqlite3
+from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -64,6 +67,8 @@ CREATE TABLE IF NOT EXISTS recruitment_audit (
 
 RECRUITMENT_DATABASE_URL = os.getenv("RECRUITMENT_DATABASE_URL")
 
+logger = logging.getLogger("tech_talent_usa.recruitment")
+
 class HybridRow(dict):
     """Mapping row that also supports SQLite-style integer indexing."""
     def __getitem__(self, key):
@@ -92,8 +97,20 @@ class PostgresConnection:
 def connect():
     if RECRUITMENT_DATABASE_URL:
         import psycopg
+        # Log only the hostname and DNS outcome; never log credentials or the URI.
+        parsed = urlsplit(RECRUITMENT_DATABASE_URL.strip())
+        hostname = parsed.hostname
+        if not hostname:
+            logger.error("Recruitment PostgreSQL URL has no parseable hostname.")
+            raise RuntimeError("RECRUITMENT_DATABASE_URL must contain a valid database hostname.")
+        try:
+            addresses = sorted({item[4][0] for item in socket.getaddrinfo(hostname, parsed.port or 5432, type=socket.SOCK_STREAM)})
+            logger.info("Recruitment PostgreSQL DNS resolved host=%s addresses=%s", hostname, addresses)
+        except socket.gaierror as exc:
+            logger.error("Recruitment PostgreSQL DNS lookup failed host=%s error=%s", hostname, exc.__class__.__name__)
+            raise
         conn = psycopg.connect(
-            RECRUITMENT_DATABASE_URL.replace("postgres://", "postgresql://", 1),
+            RECRUITMENT_DATABASE_URL.strip().replace("postgres://", "postgresql://", 1),
             row_factory=_hybrid_row,
             connect_timeout=10,
         )
