@@ -33,3 +33,22 @@ def test_report_token_is_hmac_digest(tmp_path, monkeypatch):
     token = "a-random-private-token"
     assert recruitment.token_digest(token) != token
     assert recruitment.token_digest(token) == recruitment.token_digest(token)
+
+
+def test_postgres_schema_uses_postgres_binary_and_identity_types(monkeypatch):
+    monkeypatch.delenv("RECRUITMENT_DATABASE_URL", raising=False)
+    import recruitment
+    importlib.reload(recruitment)
+    schema = recruitment.postgres_schema_sql()
+    assert "BIGSERIAL PRIMARY KEY" in schema
+    assert "resume_bytes BYTEA NOT NULL" in schema
+    assert "AUTOINCREMENT" not in schema
+    assert " BLOB " not in schema
+
+
+def test_postgres_row_compatibility_supports_named_and_numeric_indexes():
+    import recruitment
+    row = recruitment.HybridRow([("id", 7), ("email", "owner@example.com")])
+    assert row["id"] == 7
+    assert row[0] == 7
+    assert row[1] == "owner@example.com"
