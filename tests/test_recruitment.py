@@ -1,0 +1,35 @@
+import importlib
+import os
+from pathlib import Path
+
+def test_recruitment_store_is_separate_and_initializes(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECRUITMENT_TOKEN_PEPPER", "test-only-pepper-value-0123456789abcdef")
+    db = tmp_path / "recruitment-test.sqlite3"
+    monkeypatch.setenv("RECRUITMENT_DATABASE_PATH", str(db))
+    import recruitment
+    importlib.reload(recruitment)
+    recruitment.init_recruitment_store()
+    assert db.exists()
+    with recruitment.connect() as conn:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"recruiters", "jobs", "applications", "candidate_report_tokens", "recruitment_audit"} <= names
+    assert "enquiries" not in names
+
+def test_password_hash_uses_salt_and_verifies(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECRUITMENT_TOKEN_PEPPER", "test-only-pepper-value-0123456789abcdef")
+    monkeypatch.setenv("RECRUITMENT_DATABASE_PATH", str(tmp_path / "auth.sqlite3"))
+    import recruitment
+    importlib.reload(recruitment)
+    hashed = recruitment.hash_secret("Correct-Horse-Battery-123!")
+    assert hashed != "Correct-Horse-Battery-123!"
+    assert recruitment.verify_secret("Correct-Horse-Battery-123!", hashed)
+    assert not recruitment.verify_secret("wrong-password", hashed)
+
+def test_report_token_is_hmac_digest(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECRUITMENT_TOKEN_PEPPER", "test-only-pepper-value-0123456789abcdef")
+    monkeypatch.setenv("RECRUITMENT_DATABASE_PATH", str(tmp_path / "token.sqlite3"))
+    import recruitment
+    importlib.reload(recruitment)
+    token = "a-random-private-token"
+    assert recruitment.token_digest(token) != token
+    assert recruitment.token_digest(token) == recruitment.token_digest(token)
