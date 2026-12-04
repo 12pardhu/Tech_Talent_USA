@@ -52,3 +52,24 @@ def test_postgres_row_compatibility_supports_named_and_numeric_indexes():
     assert row["id"] == 7
     assert row[0] == 7
     assert row[1] == "owner@example.com"
+
+
+def test_postgres_schema_uses_bigint_for_foreign_keys(monkeypatch):
+    monkeypatch.delenv("RECRUITMENT_DATABASE_URL", raising=False)
+    import recruitment
+    importlib.reload(recruitment)
+    schema = recruitment.postgres_schema_sql()
+    assert "recruiter_id BIGINT NOT NULL REFERENCES recruiters(id)" in schema
+    assert "job_id BIGINT NOT NULL REFERENCES jobs(id)" in schema
+    assert "application_id BIGINT NOT NULL REFERENCES applications(id)" in schema
+    assert "created_by BIGINT NOT NULL REFERENCES recruiters(id)" in schema
+
+
+def test_recruitment_health_reports_configured_backend(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECRUITMENT_DATABASE_PATH", str(tmp_path / "health.sqlite3"))
+    monkeypatch.delenv("RECRUITMENT_DATABASE_URL", raising=False)
+    import recruitment
+    importlib.reload(recruitment)
+    assert recruitment.recruitment_health()["store"] == "isolated_local_sqlite"
+    assert recruitment.recruitment_health()["persistent_storage_configured"] is False
+    assert recruitment.recruitment_health()["real_candidate_data_enabled"] is False
