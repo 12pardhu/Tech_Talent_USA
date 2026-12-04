@@ -417,3 +417,24 @@ def update_application_status(application_id: int, payload: ApplicationStatusUpd
             (user["id"], "application.status_changed:" + payload.status, "application", application_id, now_iso()),
         )
     return {"success": True, "status": payload.status}
+
+
+@router.post("/recruiter/applications/{application_id}/report/revoke")
+def revoke_candidate_report(application_id: int, user=Depends(require_recruiter)):
+    with connect() as conn:
+        owned = conn.execute(
+            """SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE a.id=? AND j.created_by=?""",
+            (application_id, user["id"]),
+        ).fetchone()
+        if not owned:
+            raise HTTPException(status_code=404, detail="Application not found.")
+        conn.execute(
+            "UPDATE candidate_report_tokens SET revoked_at=? WHERE application_id=? AND revoked_at IS NULL",
+            (now_iso(), application_id),
+        )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "candidate_report.revoked", "application", application_id, now_iso()),
+        )
+    return {"success": True, "message": "Candidate report links revoked."}
