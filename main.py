@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from recruitment import init_recruitment_store, router as recruitment_router
@@ -153,6 +153,10 @@ def privacy_page():
 @app.get("/", response_class=HTMLResponse)
 def home():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+@app.head("/")
+def home_health_probe():
+    return Response(status_code=200)
 
 @app.get("/health")
 def health():
