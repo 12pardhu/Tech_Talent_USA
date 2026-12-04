@@ -72,6 +72,9 @@ class HybridRow(dict):
         return super().__getitem__(key)
 
 def _hybrid_row(cursor):
+    # PostgreSQL commands such as CREATE TABLE and DROP TABLE have no row description.
+    if cursor.description is None:
+        return None
     columns = [column.name for column in cursor.description]
     return lambda values: HybridRow(zip(columns, values))
 
