@@ -169,6 +169,44 @@ def recruiter_logout(user=Depends(require_recruiter), authorization: str = Heade
         conn.execute("DELETE FROM recruiter_sessions WHERE token_hash=?", (token_digest(token),))
     return {"success": True}
 
+@router.post("/jobs/parse")
+async def parse_job_description(
+    jd_file: UploadFile = File(...),
+    user=Depends(require_recruiter),
+):
+    """Extract text from an uploaded JD so the recruiter can review it before publishing."""
+    filename = Path(jd_file.filename or "").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=400, detail="Job description must be PDF or DOCX.")
+    data = await jd_file.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Job description must be 5 MB or smaller.")
+    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\\x03\\x04")
+    if not valid:
+        raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
+    if suffix == ".docx":
+        import io, zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = set(archive.namelist())
+                if "[Content_Types].xml" not in names or "word/document.xml" not in names:
+                    raise ValueError("Invalid DOCX package")
+                if len(names) > 2000 or sum(info.file_size for info in archive.infolist()) > 25 * 1024 * 1024:
+                    raise ValueError("DOCX package exceeds safety limits")
+        except (zipfile.BadZipFile, ValueError):
+            raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
+    from matching import extract_resume_text
+    try:
+        extracted = extract_resume_text(filename, data)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read this job description. Try another PDF or DOCX file.")
+    if len(extracted.strip()) < 20:
+        raise HTTPException(status_code=422, detail="No readable job description text was found. Please use a text-based PDF or DOCX.")
+    return {"filename": filename, "extracted_text": extracted,
+            "message": "JD text extracted. Review the title, required skills and description before creating the draft."}
+
+
 @router.post("/jobs", status_code=201)
 def create_job(payload: JobInput, user=Depends(require_recruiter)):
     timestamp = now_iso()
