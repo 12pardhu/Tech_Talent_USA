@@ -25,6 +25,7 @@ MAX_RESUME_BYTES = 5 * 1024 * 1024
 REPORT_TTL_HOURS = 72
 TOKEN_PEPPER = os.getenv("RECRUITMENT_TOKEN_PEPPER")
 LOGIN_ATTEMPTS: dict[str, list[float]] = {}
+APPLICATION_ATTEMPTS: dict[str, list[float]] = {}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recruiters (
@@ -210,13 +211,21 @@ async def apply_to_job(
     email: str = Form(..., min_length=5, max_length=254),
     phone: str = Form("", max_length=30),
     consent: bool = Form(False),
+    website: str = Form("", max_length=300),
     resume: UploadFile = File(...),
-    staging_test_key: Optional[str] = Header(default=None, alias="X-Staging-Test-Key"),
+    request: Request = None,
 ):
-    if os.getenv("RECRUITMENT_STAGING_MODE", "").lower() == "true":
-        expected_test_key = os.getenv("RECRUITMENT_STAGING_TEST_KEY", "")
-        if not expected_test_key or not staging_test_key or not hmac.compare_digest(staging_test_key, expected_test_key):
-            raise HTTPException(status_code=403, detail="Staging test key required. Use synthetic test data only.")
+    if website.strip():
+        raise HTTPException(status_code=400, detail="Unable to process this submission.")
+    client_ip = request.client.host if request and request.client else "unknown"
+    now = datetime.now(timezone.utc).timestamp()
+    attempts = [stamp for stamp in APPLICATION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
+    if len(attempts) >= 5:
+        raise HTTPException(status_code=429, detail="Too many applications. Please wait a few minutes and try again.")
+    attempts.append(now)
+    APPLICATION_ATTEMPTS[client_ip] = attempts
+    if len(APPLICATION_ATTEMPTS) > 2000:
+        APPLICATION_ATTEMPTS.clear()
     if not consent:
         raise HTTPException(status_code=422, detail="Consent is required.")
     with connect() as conn:
