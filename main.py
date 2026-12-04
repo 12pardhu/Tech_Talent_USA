@@ -130,6 +130,22 @@ def process_page():
 def contact_page():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 
+@app.get("/careers", response_class=HTMLResponse)
+def recruitment_careers_page():
+    return (ROOT / "static" / "careers.html").read_text(encoding="utf-8")
+
+@app.get("/apply", response_class=HTMLResponse)
+def recruitment_apply_page():
+    return (ROOT / "static" / "apply.html").read_text(encoding="utf-8")
+
+@app.get("/recruiter", response_class=HTMLResponse)
+def recruiter_dashboard_page():
+    return (ROOT / "static" / "recruiter.html").read_text(encoding="utf-8")
+
+@app.get("/candidate-report", response_class=HTMLResponse)
+def candidate_report_page():
+    return (ROOT / "static" / "candidate-report.html").read_text(encoding="utf-8")
+
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy_page():
     return (ROOT / "static" / "privacy.html").read_text(encoding="utf-8")
