@@ -348,3 +348,61 @@ def analyze_application(application_id: int, user=Depends(require_recruiter)):
             (user["id"], "application.analyzed", "application", application_id, now_iso()),
         )
     return {"application_id": application_id, "status": status, "matching": result}
+
+
+@router.get("/recruiter/jobs")
+def recruiter_jobs(user=Depends(require_recruiter)):
+    import json
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT j.id,j.title,j.location,j.description,j.skills,j.status,j.created_at,
+                      COUNT(a.id) AS applications_count
+               FROM jobs j LEFT JOIN applications a ON a.job_id=j.id
+               WHERE j.created_by=? GROUP BY j.id ORDER BY j.created_at DESC""",
+            (user["id"],),
+        ).fetchall()
+    return [{**dict(r), "skills": json.loads(r["skills"])} for r in rows]
+
+
+@router.get("/recruiter/me")
+def recruiter_me(user=Depends(require_recruiter)):
+    return {"id": user["id"], "email": user["email"], "role": user["role"]}
+
+
+@router.get("/recruiter/applications/{application_id}")
+def recruiter_application_detail(application_id: int, user=Depends(require_recruiter)):
+    import json
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT a.id,a.job_id,a.name,a.email,a.phone,a.status,a.match_score,a.match_details,
+                      a.created_at,a.resume_name,j.title AS job_title
+               FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE a.id=? AND j.created_by=?""",
+            (application_id, user["id"]),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    result = dict(row)
+    result["matching_details"] = json.loads(result.pop("match_details")) if result.get("match_details") else None
+    return result
+
+
+class ApplicationStatusUpdate(BaseModel):
+    status: str = Field(pattern="^(received|reviewed|interview|on_hold|not_selected|hired)$")
+
+
+@router.patch("/recruiter/applications/{application_id}/status")
+def update_application_status(application_id: int, payload: ApplicationStatusUpdate, user=Depends(require_recruiter)):
+    with connect() as conn:
+        cur = conn.execute(
+            """UPDATE applications SET status=? WHERE id=? AND job_id IN
+               (SELECT id FROM jobs WHERE created_by=?)""",
+            (payload.status, application_id, user["id"]),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(status_code=404, detail="Application not found.")
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "application.status_changed:" + payload.status, "application", application_id, now_iso()),
+        )
+    return {"success": True, "status": payload.status}
