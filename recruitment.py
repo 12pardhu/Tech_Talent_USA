@@ -105,6 +105,12 @@ def postgres_schema_sql():
     return (
         SCHEMA
         .replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+        # Keep foreign-key column widths aligned with BIGSERIAL primary keys.
+        .replace("recruiter_id INTEGER", "recruiter_id BIGINT")
+        .replace("job_id INTEGER", "job_id BIGINT")
+        .replace("application_id INTEGER", "application_id BIGINT")
+        .replace("created_by INTEGER", "created_by BIGINT")
+        .replace("target_id INTEGER", "target_id BIGINT")
         .replace(" BLOB ", " BYTEA ")
     )
 
@@ -417,7 +423,12 @@ def recruiter_resume(application_id: int, user=Depends(require_recruiter)):
 
 @router.get("/health")
 def recruitment_health():
-    return {"status": "ok", "store": "isolated_local_sqlite", "real_candidate_data_enabled": False}
+    return {
+        "status": "ok",
+        "store": "postgresql" if RECRUITMENT_DATABASE_URL else "isolated_local_sqlite",
+        "persistent_storage_configured": bool(RECRUITMENT_DATABASE_URL),
+        "real_candidate_data_enabled": False,
+    }
 
 
 @router.post("/recruiter/applications/{application_id}/analyze")
