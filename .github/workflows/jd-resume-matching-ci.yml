@@ -1,0 +1,25 @@
+name: JD Resume Matching CI
+
+on:
+  push:
+    branches: [feature/jd-resume-matching-staging-v2]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements.txt pytest httpx
+      - run: python -m compileall -q .
+      - run: pytest -q
+        env:
+          PYTHONPATH: .
+          RECRUITMENT_TOKEN_PEPPER: ci-only-test-pepper-0123456789abcdef0123456789
+          RECRUITMENT_DATABASE_PATH: /tmp/recruitment-ci.sqlite3
+          RECRUITMENT_SETUP_KEY: ci-only-setup-key-0123456789abcdef
