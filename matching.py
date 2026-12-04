@@ -75,6 +75,28 @@ def _find_phrase(text: str, phrase: str):
     return re.search(r"(?<![a-z0-9])" + escaped + r"(?![a-z0-9])", text)
 
 
+
+JD_SKILL_CATALOG = [
+    "Python", "Java", "JavaScript", "TypeScript", "Node.js", "React", "Angular", "Vue",
+    "C#", "C++", ".NET", "SQL", "PostgreSQL", "MySQL", "MongoDB", "Snowflake",
+    "Databricks", "Apache Spark", "Kafka", "AWS", "Azure", "Google Cloud Platform",
+    "Docker", "Kubernetes", "Terraform", "Jenkins", "Git", "REST API", "FastAPI",
+    "Django", "Flask", "Spring Boot", "Microservices", "Machine Learning",
+    "Deep Learning", "NLP", "Generative AI", "LLM", "RAG", "PyTorch", "TensorFlow",
+    "scikit-learn", "Power BI", "Tableau", "Excel"
+]
+
+
+def suggest_jd_skills(jd_text: str) -> list[str]:
+    """Suggest known technologies explicitly mentioned in JD text for recruiter review."""
+    text = jd_text.lower()
+    suggestions = []
+    for skill in JD_SKILL_CATALOG:
+        variants = _variants(skill)
+        if any(_find_phrase(text, variant) for variant in variants):
+            suggestions.append(skill)
+    return suggestions
+
 def score_resume(resume_text: str, required_skills: list[str]) -> dict:
     text = resume_text.lower()
     results = []
