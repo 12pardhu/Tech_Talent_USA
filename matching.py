@@ -35,6 +35,46 @@ def _terms(value: str) -> list[str]:
     return re.findall(r"[a-zA-Z0-9+#.]+", value.lower())
 
 
+ALIASES = {
+    "javascript": {"javascript", "js", "ecmascript"},
+    "typescript": {"typescript", "ts"},
+    "node.js": {"node.js", "nodejs", "node"},
+    "postgresql": {"postgresql", "postgres", "psql"},
+    "kubernetes": {"kubernetes", "k8s"},
+    "amazon web services": {"amazon web services", "aws"},
+    "aws": {"amazon web services", "aws"},
+    "google cloud platform": {"google cloud platform", "gcp"},
+    "gcp": {"google cloud platform", "gcp"},
+    "machine learning": {"machine learning", "ml"},
+    "artificial intelligence": {"artificial intelligence", "ai"},
+    "c#": {"c#", "c sharp"},
+    "c++": {"c++", "cpp"},
+    "scikit-learn": {"scikit-learn", "sklearn"},
+    "sql server": {"sql server", "microsoft sql server", "mssql"},
+    "rest api": {"rest api", "restful api"},
+    "ci/cd": {"ci/cd", "continuous integration", "continuous delivery"},
+}
+
+
+def _variants(skill: str) -> list[str]:
+    normalized = skill.strip().lower()
+    group = ALIASES.get(normalized)
+    if group:
+        return sorted(group, key=len, reverse=True)
+    for values in ALIASES.values():
+        if normalized in values:
+            return sorted(values, key=len, reverse=True)
+    return [normalized]
+
+
+def _find_phrase(text: str, phrase: str):
+    normalized = " ".join(_terms(phrase))
+    if not normalized:
+        return None
+    escaped = re.escape(normalized).replace(r"\ ", r"\s+")
+    return re.search(r"(?<![a-z0-9])" + escaped + r"(?![a-z0-9])", text)
+
+
 def score_resume(resume_text: str, required_skills: list[str]) -> dict:
     text = resume_text.lower()
     results = []
@@ -44,39 +84,43 @@ def score_resume(resume_text: str, required_skills: list[str]) -> dict:
         skill_clean = skill.strip()
         if not skill_clean:
             continue
-        normalized = " ".join(_terms(skill_clean))
-        if not normalized:
-            continue
-        escaped = re.escape(normalized).replace(r"\ ", r"\s+")
-        match = re.search(r"(?<![a-z0-9])" + escaped + r"(?![a-z0-9])", text)
-        if match:
+        found = None
+        found_variant = None
+        for variant in _variants(skill_clean):
+            found = _find_phrase(text, variant)
+            if found:
+                found_variant = variant
+                break
+        if found:
             matched += 1
-            start, end = match.span()
+            start, end = found.span()
             evidence = resume_text[max(0, start - 90):min(len(resume_text), end + 90)].replace("\n", " ")
-            results.append({"skill": skill_clean, "status": "Matched", "evidence": evidence.strip()})
+            results.append({"skill": skill_clean, "status": "Matched",
+                            "matched_as": found_variant, "evidence": evidence.strip()})
         else:
-            # Conservative partial detection: all significant tokens appear somewhere.
             tokens = [t for t in _terms(skill_clean) if len(t) > 2]
             present = [t for t in tokens if re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", text)]
             if tokens and present and len(present) / len(tokens) >= 0.5:
                 partial += 1
                 results.append({"skill": skill_clean, "status": "Partially matched",
+                                "matched_terms": present,
                                 "evidence": "Some terms appear in the resume; manual review is needed."})
             else:
-                results.append({"skill": skill_clean, "status": "Not identified",
-                                "evidence": None})
+                results.append({"skill": skill_clean, "status": "Not identified", "evidence": None})
     total = len(results)
     score = round(((matched + partial * 0.5) / total) * 100) if total else 0
     return {
-        "engine": "deterministic-keyword-v1",
+        "engine": "explainable-keyword-alias-v2",
         "score": score,
+        "score_label": "Required-skill coverage (advisory)",
         "matched": matched,
         "partially_matched": partial,
         "not_identified": total - matched - partial,
         "skills": results,
         "limitations": [
-            "This is a keyword-based baseline, not semantic AI matching.",
+            "This is an explainable keyword and synonym matcher, not a semantic AI model.",
             "A skill not identified in the resume is not proof that the candidate lacks it.",
+            "The score measures listed-skill coverage only; it does not verify years of experience, project depth, or actual proficiency.",
             "The score is advisory and must not be used for automatic rejection or hiring."
         ]
     }
