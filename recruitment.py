@@ -182,7 +182,7 @@ async def parse_job_description(
     data = await jd_file.read(5 * 1024 * 1024 + 1)
     if len(data) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Job description must be 5 MB or smaller.")
-    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\\x03\\x04")
+    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
     if not valid:
         raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
     if suffix == ".docx":
