@@ -9,6 +9,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
+from recruitment import init_recruitment_store, router as recruitment_router
 
 ROOT = Path(__file__).parent
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -73,6 +74,7 @@ def init_sqlite():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global POOL
+    init_recruitment_store()
     if DATABASE_URL:
         from psycopg_pool import ConnectionPool
         connection_string = DATABASE_URL.replace("postgres://", "postgresql://", 1)
@@ -100,6 +102,7 @@ async def lifespan(app: FastAPI):
         POOL = None
 
 app = FastAPI(title="Tech Talent USA", lifespan=lifespan)
+app.include_router(recruitment_router)
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
