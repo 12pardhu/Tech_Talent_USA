@@ -23,3 +23,12 @@ def test_missing_skill_is_not_asserted_absent():
     result = score_resume("Built web applications.", ["Java"])
     assert result["skills"][0]["status"] == "Not identified"
     assert "not proof" in " ".join(result["limitations"])
+
+
+def test_common_technology_aliases_are_recognized():
+    result = score_resume(
+        "Built services with JS, NodeJS, Postgres and K8s.",
+        ["JavaScript", "Node.js", "PostgreSQL", "Kubernetes"],
+    )
+    assert result["score"] == 100
+    assert all(item["status"] == "Matched" for item in result["skills"])
