@@ -9,13 +9,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, Request
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/v1/recruitment", tags=["recruitment"])
@@ -23,6 +24,7 @@ DB_PATH = os.getenv("RECRUITMENT_DATABASE_PATH", str(Path(__file__).resolve().pa
 MAX_RESUME_BYTES = 5 * 1024 * 1024
 REPORT_TTL_HOURS = 72
 TOKEN_PEPPER = os.getenv("RECRUITMENT_TOKEN_PEPPER")
+LOGIN_ATTEMPTS: dict[str, list[float]] = {}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recruiters (
@@ -140,11 +142,19 @@ def setup_first_recruiter(payload: RecruiterSetup):
     return {"success": True, "message": "Initial recruiter account created."}
 
 @router.post("/login")
-def recruiter_login(payload: RecruiterLogin):
+def recruiter_login(payload: RecruiterLogin, request: Request):
+    ip = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc).timestamp()
+    attempts = [stamp for stamp in LOGIN_ATTEMPTS.get(ip, []) if now - stamp < 600]
+    if len(attempts) >= 8:
+        raise HTTPException(status_code=429, detail="Too many sign-in attempts. Please wait 10 minutes.")
+    attempts.append(now)
+    LOGIN_ATTEMPTS[ip] = attempts
     with connect() as conn:
         row = conn.execute("SELECT * FROM recruiters WHERE email=?", (payload.email.lower().strip(),)).fetchone()
         if not row or not verify_secret(payload.password, row["password_hash"]):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
+        LOGIN_ATTEMPTS.pop(ip, None)
         token = secrets.token_urlsafe(40)
         expires = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
         conn.execute("INSERT INTO recruiter_sessions(token_hash,recruiter_id,expires_at) VALUES(?,?,?)",
@@ -215,6 +225,7 @@ async def apply_to_job(
         raise HTTPException(status_code=404, detail="Job not found.")
     filename = Path(resume.filename or "").name
     suffix = Path(filename).suffix.lower()
+    filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename).strip(" .")[:180] or ("resume" + suffix)
     if suffix not in {".pdf", ".docx"}:
         raise HTTPException(status_code=400, detail="Resume must be PDF or DOCX.")
     data = await resume.read(MAX_RESUME_BYTES + 1)
