@@ -206,6 +206,7 @@ def public_jobs():
 
 @router.post("/jobs/{job_id}/applications", status_code=201)
 async def apply_to_job(
+    request: Request,
     job_id: int,
     name: str = Form(..., min_length=2, max_length=120),
     email: str = Form(..., min_length=5, max_length=254),
@@ -213,11 +214,10 @@ async def apply_to_job(
     consent: bool = Form(False),
     website: str = Form("", max_length=300),
     resume: UploadFile = File(...),
-    request: Request = None,
 ):
     if website.strip():
         raise HTTPException(status_code=400, detail="Unable to process this submission.")
-    client_ip = request.client.host if request and request.client else "unknown"
+    client_ip = request.client.host if request.client else "unknown"
     now = datetime.now(timezone.utc).timestamp()
     attempts = [stamp for stamp in APPLICATION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
     if len(attempts) >= 5:
