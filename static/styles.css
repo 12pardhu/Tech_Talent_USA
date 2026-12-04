@@ -1045,3 +1045,6 @@ footer a:hover{color:var(--blue)}
   .services .service:nth-child(2),
   .services .service:nth-child(3){min-height:0;padding:22px 22px 26px}
 }
+
+/* Public profile JD + resume matching option */
+.match-option{padding:20px 22px;margin:4px 0 8px;border:1px solid #dce5ef;border-radius:8px;background:#f7faff}.match-option h3{margin:0 0 8px;color:var(--navy);font:700 16px Manrope,sans-serif}.match-option p{margin:0 0 14px;color:var(--muted);font-size:13px;line-height:1.7}.match-option select{width:100%;padding:13px 14px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink);font:inherit;margin-top:7px}.optional-tag{font:600 10px "DM Sans",sans-serif;color:var(--blue);background:#eaf2ff;border-radius:20px;padding:4px 8px;vertical-align:middle}

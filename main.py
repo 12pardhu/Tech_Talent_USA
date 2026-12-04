@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
+from recruitment import init_recruitment_store, router as recruitment_router
 
 ROOT = Path(__file__).parent
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -73,6 +74,7 @@ def init_sqlite():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global POOL
+    init_recruitment_store()
     if DATABASE_URL:
         from psycopg_pool import ConnectionPool
         connection_string = DATABASE_URL.replace("postgres://", "postgresql://", 1)
@@ -100,6 +102,7 @@ async def lifespan(app: FastAPI):
         POOL = None
 
 app = FastAPI(title="Tech Talent USA", lifespan=lifespan)
+app.include_router(recruitment_router)
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
@@ -123,9 +126,29 @@ def services_page():
 def process_page():
     return (ROOT / "static" / "how-we-work.html").read_text(encoding="utf-8")
 
+@app.get("/present-future", response_class=HTMLResponse)
+def present_future_page():
+    return (ROOT / "static" / "present-future.html").read_text(encoding="utf-8")
+
 @app.get("/contact", response_class=HTMLResponse)
 def contact_page():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+@app.get("/careers", response_class=HTMLResponse)
+def recruitment_careers_page():
+    return (ROOT / "static" / "careers.html").read_text(encoding="utf-8")
+
+@app.get("/apply", response_class=HTMLResponse)
+def recruitment_apply_page():
+    return (ROOT / "static" / "apply.html").read_text(encoding="utf-8")
+
+@app.get("/recruiter", response_class=HTMLResponse)
+def recruiter_dashboard_page():
+    return (ROOT / "static" / "recruiter.html").read_text(encoding="utf-8")
+
+@app.get("/candidate-report", response_class=HTMLResponse)
+def candidate_report_page():
+    return (ROOT / "static" / "candidate-report.html").read_text(encoding="utf-8")
 
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy_page():
@@ -134,6 +157,10 @@ def privacy_page():
 @app.get("/", response_class=HTMLResponse)
 def home():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+@app.head("/")
+def home_health_probe():
+    return Response(status_code=200)
 
 @app.get("/health")
 def health():
