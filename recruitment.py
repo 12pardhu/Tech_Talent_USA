@@ -201,7 +201,12 @@ async def apply_to_job(
     phone: str = Form("", max_length=30),
     consent: bool = Form(False),
     resume: UploadFile = File(...),
+    staging_test_key: Optional[str] = Header(default=None, alias="X-Staging-Test-Key"),
 ):
+    if os.getenv("RECRUITMENT_STAGING_MODE", "").lower() == "true":
+        expected_test_key = os.getenv("RECRUITMENT_STAGING_TEST_KEY", "")
+        if not expected_test_key or not staging_test_key or not hmac.compare_digest(staging_test_key, expected_test_key):
+            raise HTTPException(status_code=403, detail="Staging test key required. Use synthetic test data only.")
     if not consent:
         raise HTTPException(status_code=422, detail="Consent is required.")
     with connect() as conn:
@@ -218,6 +223,17 @@ async def apply_to_job(
     valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
     if not valid:
         raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
+    if suffix == ".docx":
+        import io, zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = set(archive.namelist())
+                if "[Content_Types].xml" not in names or "word/document.xml" not in names:
+                    raise ValueError("Not a valid DOCX package")
+                if len(names) > 2000 or sum(info.file_size for info in archive.infolist()) > 25 * 1024 * 1024:
+                    raise ValueError("DOCX package exceeds safety limits")
+        except (zipfile.BadZipFile, ValueError):
+            raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
     digest = hashlib.sha256(data).hexdigest()
     with connect() as conn:
         cur = conn.execute(
