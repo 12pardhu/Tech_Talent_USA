@@ -100,13 +100,19 @@ def connect():
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
+def postgres_schema_sql():
+    """Translate the canonical recruitment schema to PostgreSQL DDL."""
+    return (
+        SCHEMA
+        .replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+        .replace(" BLOB ", " BYTEA ")
+    )
+
 def init_recruitment_store():
     if RECRUITMENT_DATABASE_URL:
         # Keep this database separate from the main website enquiry database.
-        postgres_schema = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
-        postgres_schema = postgres_schema.replace(" BLOB ", " BYTEA ")
         with connect() as conn:
-            for statement in postgres_schema.split(";"):
+            for statement in postgres_schema_sql().split(";"):
                 if statement.strip():
                     conn.execute(statement)
             conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_text TEXT NOT NULL DEFAULT ''")
