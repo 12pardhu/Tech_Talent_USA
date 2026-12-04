@@ -104,13 +104,28 @@ def connect():
             logger.error("Recruitment PostgreSQL URL has no parseable hostname.")
             raise RuntimeError("RECRUITMENT_DATABASE_URL must contain a valid database hostname.")
         try:
-            addresses = sorted({item[4][0] for item in socket.getaddrinfo(hostname, parsed.port or 5432, type=socket.SOCK_STREAM)})
-            logger.info("Recruitment PostgreSQL DNS resolved host=%s addresses=%s", hostname, addresses)
+            ipv4_addresses = sorted({
+                item[4][0]
+                for item in socket.getaddrinfo(
+                    hostname, parsed.port or 5432,
+                    family=socket.AF_INET, type=socket.SOCK_STREAM,
+                )
+            })
+            if not ipv4_addresses:
+                raise RuntimeError("The recruitment PostgreSQL hostname has no IPv4 address.")
+            hostaddr = ipv4_addresses[0]
+            logger.warning(
+                "Recruitment PostgreSQL DNS resolved host=%s ipv4_count=%s; using resolved address.",
+                hostname, len(ipv4_addresses),
+            )
         except socket.gaierror as exc:
             logger.error("Recruitment PostgreSQL DNS lookup failed host=%s error=%s", hostname, exc.__class__.__name__)
             raise
+        # Pass hostaddr to libpq to avoid a second, potentially failing DNS lookup.
+        # Keep the hostname in conninfo for TLS certificate/hostname verification.
         conn = psycopg.connect(
             RECRUITMENT_DATABASE_URL.strip().replace("postgres://", "postgresql://", 1),
+            hostaddr=hostaddr,
             row_factory=_hybrid_row,
             connect_timeout=10,
         )
