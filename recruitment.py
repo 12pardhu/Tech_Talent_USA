@@ -62,13 +62,70 @@ CREATE TABLE IF NOT EXISTS recruitment_audit (
 );
 """
 
+RECRUITMENT_DATABASE_URL = os.getenv("RECRUITMENT_DATABASE_URL")
+
+class HybridRow(dict):
+    """Mapping row that also supports SQLite-style integer indexing."""
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return tuple(self.values())[key]
+        return super().__getitem__(key)
+
+def _hybrid_row(cursor):
+    # PostgreSQL commands such as CREATE TABLE and DROP TABLE have no row description.
+    if cursor.description is None:
+        return None
+    columns = [column.name for column in cursor.description]
+    return lambda values: HybridRow(zip(columns, values))
+
+class PostgresConnection:
+    """Small compatibility layer for the existing parameterized SQL in this module."""
+    def __init__(self, conn):
+        self._conn = conn
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        self._conn.__exit__(exc_type, exc, tb)
+    def execute(self, sql, params=()):
+        return self._conn.execute(sql.replace("?", "%s"), params)
+
 def connect():
+    if RECRUITMENT_DATABASE_URL:
+        import psycopg
+        conn = psycopg.connect(
+            RECRUITMENT_DATABASE_URL.replace("postgres://", "postgresql://", 1),
+            row_factory=_hybrid_row,
+            connect_timeout=10,
+        )
+        return PostgresConnection(conn)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
+def postgres_schema_sql():
+    """Translate the canonical recruitment schema to PostgreSQL DDL."""
+    return (
+        SCHEMA
+        .replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+        # Keep foreign-key column widths aligned with BIGSERIAL primary keys.
+        .replace("recruiter_id INTEGER", "recruiter_id BIGINT")
+        .replace("job_id INTEGER", "job_id BIGINT")
+        .replace("application_id INTEGER", "application_id BIGINT")
+        .replace("created_by INTEGER", "created_by BIGINT")
+        .replace("target_id INTEGER", "target_id BIGINT")
+        .replace(" BLOB ", " BYTEA ")
+    )
+
 def init_recruitment_store():
+    if RECRUITMENT_DATABASE_URL:
+        # Keep this database separate from the main website enquiry database.
+        with connect() as conn:
+            for statement in postgres_schema_sql().split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_text TEXT NOT NULL DEFAULT ''")
+        return
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
         conn.executescript(SCHEMA)
@@ -214,11 +271,11 @@ def create_job(payload: JobInput, user=Depends(require_recruiter)):
     import json
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO jobs(title,location,description,skills,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO jobs(title,location,description,skills,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
             (payload.title.strip(), payload.location.strip(), payload.description.strip(),
              json.dumps([s.strip() for s in payload.skills if s.strip()]), "draft", user["id"], timestamp, timestamp),
         )
-        job_id = cur.lastrowid
+        job_id = cur.fetchone()["id"]
         conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
                      (user["id"], "job.created", "job", job_id, timestamp))
     return {"id": job_id, "status": "draft"}
@@ -297,10 +354,10 @@ async def apply_to_job(
     with connect() as conn:
         cur = conn.execute(
             """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,consent_at,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
+               VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",
             (job_id, name.strip(), email.strip().lower(), phone.strip(), filename, data, digest, now_iso(), now_iso()),
         )
-        app_id = cur.lastrowid
+        app_id = cur.fetchone()["id"]
         import json
         from matching import extract_resume_text, score_resume
         try:
@@ -369,7 +426,12 @@ def recruiter_resume(application_id: int, user=Depends(require_recruiter)):
 
 @router.get("/health")
 def recruitment_health():
-    return {"status": "ok", "store": "isolated_local_sqlite", "real_candidate_data_enabled": False}
+    return {
+        "status": "ok",
+        "store": "postgresql" if RECRUITMENT_DATABASE_URL else "isolated_local_sqlite",
+        "persistent_storage_configured": bool(RECRUITMENT_DATABASE_URL),
+        "real_candidate_data_enabled": False,
+    }
 
 
 @router.post("/recruiter/applications/{application_id}/analyze")
