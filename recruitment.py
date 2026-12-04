@@ -196,7 +196,7 @@ async def parse_job_description(
                     raise ValueError("DOCX package exceeds safety limits")
         except (zipfile.BadZipFile, ValueError):
             raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
-    from matching import extract_resume_text
+    from matching import extract_resume_text, suggest_jd_skills
     try:
         extracted = extract_resume_text(filename, data)
     except Exception:
@@ -204,7 +204,8 @@ async def parse_job_description(
     if len(extracted.strip()) < 20:
         raise HTTPException(status_code=422, detail="No readable job description text was found. Please use a text-based PDF or DOCX.")
     return {"filename": filename, "extracted_text": extracted,
-            "message": "JD text extracted. Review the title, required skills and description before creating the draft."}
+            "suggested_skills": suggest_jd_skills(extracted),
+            "message": "JD text extracted. Review the title, suggested skills and description before creating the draft."}
 
 
 @router.post("/jobs", status_code=201)
