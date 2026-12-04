@@ -100,25 +100,20 @@ def main() -> int:
                             sql.SQL(", ").join(map(sql.Identifier, columns)),
                             sql.SQL(", ").join(sql.Placeholder() for _ in columns),
                         )
-                        target.executemany(
-                            statement,
-                            [tuple(row[column] for column in columns) for row in rows],
-                        )
+                        with target.cursor() as cursor:
+                            cursor.executemany(
+                                statement,
+                                [tuple(row[column] for column in columns) for row in rows],
+                            )
                     imported[table] = len(rows)
 
                 for table in SEQUENCE_TABLES:
-                    target.execute(
-                        """SELECT setval(
-                             pg_get_serial_sequence(%s, 'id'),
-                             GREATEST(COALESCE((SELECT MAX(id) FROM """
-                        + table
-                        + """), 1),
-                             COALESCE((SELECT MAX(id) FROM """
-                        + table
-                        + """), 1) > 0
-                           )""",
-                        (table,),
-                    )
+                    sequence_sql = sql.SQL(
+                        "SELECT setval(pg_get_serial_sequence(%s, 'id'), "
+                        "COALESCE((SELECT MAX(id) FROM {}), 1), "
+                        "EXISTS (SELECT 1 FROM {}))"
+                    ).format(sql.Identifier(table), sql.Identifier(table))
+                    target.execute(sequence_sql, (table,))
 
             print("Migration completed. Imported row counts:")
             for table, count in imported.items():
