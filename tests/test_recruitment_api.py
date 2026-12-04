@@ -73,6 +73,13 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         assert status.status_code == 200
         assert status.json()["status"] == "reviewed"
 
+        revoke = client.post(
+            f"/api/v1/recruitment/recruiter/applications/{app_id}/report/revoke",
+            headers=headers,
+        )
+        assert revoke.status_code == 200
+        assert client.get("/api/v1/recruitment/candidate-report/" + report_token).status_code == 404
+
 
 def test_recruiter_endpoints_require_authentication():
     import main
