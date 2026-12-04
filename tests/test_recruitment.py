@@ -73,3 +73,32 @@ def test_recruitment_health_reports_configured_backend(tmp_path, monkeypatch):
     assert recruitment.recruitment_health()["store"] == "isolated_local_sqlite"
     assert recruitment.recruitment_health()["persistent_storage_configured"] is False
     assert recruitment.recruitment_health()["real_candidate_data_enabled"] is False
+
+
+def test_postgres_connection_translates_qmark_placeholders():
+    import recruitment
+
+    class FakeConnection:
+        def __init__(self):
+            self.call = None
+
+        def execute(self, statement, params):
+            self.call = (statement, params)
+            return "cursor"
+
+    raw = FakeConnection()
+    wrapped = recruitment.PostgresConnection(raw)
+    result = wrapped.execute("SELECT * FROM jobs WHERE id=? AND status=?", (9, "published"))
+    assert result == "cursor"
+    assert raw.call == ("SELECT * FROM jobs WHERE id=%s AND status=%s", (9, "published"))
+
+
+def test_postgres_schema_contains_no_sqlite_only_ddl(monkeypatch):
+    monkeypatch.delenv("RECRUITMENT_DATABASE_URL", raising=False)
+    import recruitment
+    importlib.reload(recruitment)
+    schema = recruitment.postgres_schema_sql().upper()
+    assert "AUTOINCREMENT" not in schema
+    assert " BLOB" not in schema
+    assert "INTEGER PRIMARY KEY" not in schema
+    assert "PRAGMA" not in schema
