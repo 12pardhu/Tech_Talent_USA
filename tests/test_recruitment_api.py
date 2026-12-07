@@ -68,6 +68,41 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         })
         assert job.status_code == 201
         job_id = job.json()["id"]
+        assert job.json()["version"] == 1
+        first_versions = client.get(
+            f"/api/v1/recruitment/recruiter/jobs/{job_id}/versions", headers=headers
+        )
+        assert first_versions.status_code == 200
+        assert [item["version_number"] for item in first_versions.json()] == [1]
+
+        update = client.put(
+            f"/api/v1/recruitment/jobs/{job_id}", headers=headers, json={
+                "title": "Senior Python API Engineer",
+                "location": "Texas",
+                "description": "Build and maintain secure Python APIs and production services.",
+                "skills": ["Python", "FastAPI", "PostgreSQL", "Java"],
+            },
+        )
+        assert update.status_code == 200, update.text
+        assert update.json()["version"] == 2
+        versions = client.get(
+            f"/api/v1/recruitment/recruiter/jobs/{job_id}/versions", headers=headers
+        )
+        assert [item["version_number"] for item in versions.json()] == [2, 1]
+
+        duplicate = client.post(
+            f"/api/v1/recruitment/jobs/{job_id}/duplicate", headers=headers
+        )
+        assert duplicate.status_code == 201, duplicate.text
+        duplicate_id = duplicate.json()["id"]
+        assert duplicate.json()["status"] == "draft"
+        paused = client.post(
+            f"/api/v1/recruitment/jobs/{duplicate_id}/lifecycle",
+            headers=headers, data={"status": "paused"},
+        )
+        assert paused.status_code == 200
+        assert paused.json()["status"] == "paused"
+
         assert client.post(f"/api/v1/recruitment/jobs/{job_id}/publish", headers=headers).status_code == 200
         assert len(client.get("/api/v1/recruitment/jobs").json()) == 1
 
