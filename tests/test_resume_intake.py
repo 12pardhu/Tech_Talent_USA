@@ -89,7 +89,7 @@ def test_candidate_resume_rejects_invalid_email_before_database_write(recruitmen
 
 def test_candidate_resume_rejects_malformed_docx(recruitment_module):
     recruitment, job_id = recruitment_module
-    upload = UploadFile(filename="broken.docx", file=io.BytesIO(b"PK\\x03\\x04not-a-real-docx"))
+    upload = UploadFile(filename="broken.docx", file=io.BytesIO(b"PK\x03\x04not-a-real-docx"))
     with pytest.raises(HTTPException) as exc:
         asyncio.run(recruitment.apply_to_job(
             _request(), job_id, "Candidate Name", "candidate@example.com", "", True, "", upload,
