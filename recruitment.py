@@ -235,6 +235,11 @@ class RecruiterLogin(BaseModel):
     email: str
     password: str
 
+class RecruiterRecovery(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=12, max_length=200)
+    recovery_key: str = Field(min_length=24, max_length=200)
+
 class JobInput(BaseModel):
     title: str = Field(min_length=3, max_length=160)
     location: str = Field(default="", max_length=160)
@@ -255,6 +260,23 @@ def setup_first_recruiter(payload: RecruiterSetup):
             (payload.email.lower().strip(), hash_secret(payload.password), "admin", now_iso()),
         )
     return {"success": True, "message": "Initial recruiter account created."}
+
+@router.post("/recover")
+def recover_recruiter_password(payload: RecruiterRecovery):
+    expected = os.getenv("RECRUITMENT_RECOVERY_KEY")
+    if not expected or not hmac.compare_digest(payload.recovery_key, expected):
+        raise HTTPException(status_code=403, detail="Account recovery is not enabled or the recovery key is invalid.")
+    email = payload.email.lower().strip()
+    with connect() as conn:
+        row = conn.execute("SELECT id FROM recruiters WHERE email=?", (email,)).fetchone()
+        if not row:
+            # Do not disclose whether an account exists.
+            return {"success": True, "message": "If the account exists, its password has been updated."}
+        conn.execute("UPDATE recruiters SET password_hash=? WHERE id=?",
+                     (hash_secret(payload.password), row["id"]))
+        # Force every active session for this account to sign in again.
+        conn.execute("DELETE FROM recruiter_sessions WHERE recruiter_id=?", (row["id"],))
+    return {"success": True, "message": "Password updated. Please sign in with the new password."}
 
 @router.post("/login")
 def recruiter_login(payload: RecruiterLogin, request: Request):
