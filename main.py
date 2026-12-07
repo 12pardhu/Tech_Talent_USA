@@ -232,22 +232,17 @@ def deliver_notification(payload: dict):
 <p style="font-size:12px;line-height:1.6;color:#7b8797;margin:20px 0 0;">This is an automated candidate registration notification from the Tech Talent USA website.</p></td></tr>
 <tr><td style="padding:16px 30px;background:#f6f8fb;border-top:1px solid #e8edf3;font-size:11px;color:#7b8797;">Tech Talent USA · Candidate Profile Notification</td></tr></table></body></html>"""
 
-    internal_recipient = os.getenv("INTERNAL_NOTIFICATION_EMAIL", "").strip()
+    internal_recipient = os.getenv("INTERNAL_NOTIFICATION_EMAIL", "pardhasaradhiganta02@gmail.com").strip()
+    recipients = [recipient]
+    if internal_recipient and internal_recipient.lower() != recipient.lower():
+        recipients.append(internal_recipient)
     body = {
         "from": os.getenv("RESEND_FROM", "Tech Talent USA <onboarding@resend.dev>"),
-        "to": [recipient],
+        "to": recipients,
         "subject": f"New candidate profile: {payload.get('name', 'Website submission')}",
         "text": "\n".join(text_lines),
         "html": html_body,
     }
-    # Resend's testing sender can deliver only to the account owner's address.
-    # Enable the private secondary BCC only after the sending domain is verified
-    # and RESEND_DOMAIN_VERIFIED=true is set in the production environment.
-    domain_verified = os.getenv("RESEND_DOMAIN_VERIFIED", "").strip().lower() == "true"
-    if domain_verified and internal_recipient and internal_recipient.lower() != recipient.lower():
-        body["bcc"] = [internal_recipient]
-    elif internal_recipient and internal_recipient.lower() != recipient.lower():
-        logger.warning("Secondary notification recipient held back until the Resend domain is verified")
     if payload.get("email"):
         body["reply_to"] = payload["email"]
     if payload.get("resume_content_base64") and payload.get("resume_filename"):
@@ -277,6 +272,8 @@ def deliver_notification(payload: dict):
         logger.exception("Resend HTTPS request failed while sending candidate notification")
     except Exception:
         logger.exception("Unexpected error while sending candidate notification")
+
+
 
 @app.post("/api/enquiries", status_code=201)
 async def submit_enquiry(

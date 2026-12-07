@@ -56,4 +56,14 @@
 <label class="wide">Anything else we should know?<textarea name="message" rows="3" maxlength="3000" placeholder="Career interests, preferred roles, or other details"></textarea></label>
 <label class="consent-row wide"><input type="checkbox" name="consent" value="true" required><span>I agree that Tech Talent USA may use the information I provide to review my profile and contact me about relevant opportunities. *</span></label>
 </div><div class="form-trap" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div><button class="button primary submit" type="submit">Submit profile <span>→</span></button><p class="form-status" id="form-status" role="status" aria-live="polite"></p><small class="privacy">Your information is handled according to our <a href="/privacy">Privacy Notice</a>. You can request an update or deletion by contacting us.</small></form></section></main>
-<footer><a class="brand footer-brand" href="/"><span class="brand-mark">T</span><span>TECH TALENT <b>USA</b></span></a><span>People. Technology. Possibilities.</span><span><a href="/privacy">Privacy</a> · © <span id="year"></span> Tech Talent USA</span></footer><script src="/static/app.js"></script></body></html>
+<footer><a class="brand footer-brand" href="/"><span class="brand-mark">T</span><span>TECH TALENT <b>USA</b></span></a><span>People. Technology. Possibilities.</span><span><a href="/privacy">Privacy</a> · © <span id="year"></span> Tech Talent USA</span></footer>
+<div class="registration-modal" id="registration-success-modal" hidden role="dialog" aria-modal="true" aria-labelledby="registration-success-title" aria-describedby="registration-success-message">
+ <div class="registration-modal-card">
+  <div class="registration-modal-icon" aria-hidden="true">✓</div>
+  <h2 id="registration-success-title">Registration successful!</h2>
+  <p id="registration-success-message">Your profile has been received.</p>
+  <a class="button primary registration-modal-report" id="registration-success-report" href="#" hidden>View resume match report <span>→</span></a>
+  <button class="button primary registration-modal-close" id="registration-success-close" type="button">Continue</button>
+ </div>
+</div>
+<script src="/static/app.js"></script></body></html>

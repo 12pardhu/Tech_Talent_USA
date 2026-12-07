@@ -8,6 +8,25 @@ document.getElementById("year").textContent=new Date().getFullYear();
 nav?.querySelectorAll("a").forEach(a=>a.addEventListener("click",()=>{nav.classList.remove("open");menu?.setAttribute("aria-expanded","false");menu?.setAttribute("aria-label","Open navigation menu");if(menu)menu.textContent="☰";}));
 const targets={"/about":"about","/services":"services","/how-we-work":"process","/contact":"contact"},target=targets[location.pathname.replace(/\/$/,"")];
 if(target)requestAnimationFrame(()=>document.getElementById(target)?.scrollIntoView({behavior:"instant",block:"start"}));
+
+const registrationModal=document.getElementById("registration-success-modal");
+const registrationModalMessage=document.getElementById("registration-success-message");
+const registrationModalReport=document.getElementById("registration-success-report");
+const registrationModalClose=document.getElementById("registration-success-close");
+function closeRegistrationPopup(){if(!registrationModal)return;registrationModal.hidden=true;document.body.classList.remove("modal-open");}
+function showRegistrationPopup(message,reportUrl){
+ if(!registrationModal)return;
+ registrationModalMessage.textContent=message;
+ registrationModalReport.hidden=!reportUrl;
+ registrationModalReport.href=reportUrl||"#";
+ registrationModal.hidden=false;
+ document.body.classList.add("modal-open");
+ registrationModalClose?.focus();
+}
+registrationModalClose?.addEventListener("click",closeRegistrationPopup);
+registrationModal?.addEventListener("click",event=>{if(event.target===registrationModal)closeRegistrationPopup();});
+document.addEventListener("keydown",event=>{if(event.key==="Escape"&&registrationModal&&!registrationModal.hidden)closeRegistrationPopup();});
+
 const form=document.getElementById("enquiry-form");
 if(form){
  const status=document.getElementById("form-status"),button=form.querySelector('button[type="submit"]'),resume=form.querySelector('input[name="resume"]');
@@ -21,7 +40,7 @@ if(form){
    if(selectedJob){try{const matchData=new FormData();matchData.append("name",form.elements.name.value);matchData.append("email",form.elements.email.value);matchData.append("phone",form.elements.phone.value);matchData.append("consent","true");matchData.append("resume",resume.files[0]);matchData.append("website","");const matchResponse=await fetch("/api/v1/recruitment/jobs/"+encodeURIComponent(selectedJob)+"/applications",{method:"POST",body:matchData,headers:{"Accept":"application/json"}});let matchBody={};try{matchBody=await matchResponse.json();}catch{}if(!matchResponse.ok)throw new Error(matchBody.detail||"Resume matching is temporarily unavailable.");matchResult=matchBody;}catch(err){matchError=err.message||"Resume matching is temporarily unavailable.";}}
    status.textContent=selectedJob?(matchResult?"Your profile was received and your resume match is ready. ":"Your profile was received. "+matchError+" "):"Thank you! Your profile has been received. Our team may contact you if a relevant opportunity comes up.";
    if(matchResult?.report_token){const link=document.createElement("a");link.href="/candidate-report?token="+encodeURIComponent(matchResult.report_token);link.textContent="View your private resume match report";link.className="match-report-link";link.style.display="inline-block";link.style.marginTop="10px";link.style.fontWeight="700";status.append(document.createElement("br"),link);}
-   status.className="form-status is-success";form.reset();}
+   status.className="form-status is-success";const reportUrl=matchResult?.report_token?"/candidate-report?token="+encodeURIComponent(matchResult.report_token):null;const popupMessage=selectedJob?(matchResult?"Your profile has been received. Your resume match report is ready, ":"Your profile has been received, but resume matching could not be completed: "+matchError+""):"Your registration was successful.";showRegistrationPopup(popupMessage,reportUrl);form.reset();}
   catch(err){status.textContent=err.message||"Something went wrong. Please try again, or contact us directly.";status.className="form-status is-error";}
   finally{button.disabled=false;button.removeAttribute("aria-busy");button.innerHTML=original;}
  });
