@@ -46,6 +46,12 @@ CREATE TABLE IF NOT EXISTS jobs (
  created_by INTEGER NOT NULL REFERENCES recruiters(id), created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS job_versions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
+ version_number INTEGER NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
+ description TEXT NOT NULL, skills TEXT NOT NULL, created_by INTEGER NOT NULL REFERENCES recruiters(id),
+ created_at TEXT NOT NULL, UNIQUE(job_id, version_number)
+);
 CREATE TABLE IF NOT EXISTS applications (
  id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
  name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
@@ -157,6 +163,12 @@ def init_recruitment_store():
                 if statement.strip():
                     conn.execute(statement)
             conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_text TEXT NOT NULL DEFAULT ''")
+            conn.execute(
+                """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+                   SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
+                   FROM jobs j WHERE NOT EXISTS
+                   (SELECT 1 FROM job_versions v WHERE v.job_id=j.id)"""
+            )
         return
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
@@ -164,6 +176,12 @@ def init_recruitment_store():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)").fetchall()}
         if "resume_text" not in columns:
             conn.execute("ALTER TABLE applications ADD COLUMN resume_text TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+               SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
+               FROM jobs j WHERE NOT EXISTS
+               (SELECT 1 FROM job_versions v WHERE v.job_id=j.id)"""
+        )
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
@@ -200,6 +218,13 @@ def require_recruiter(authorization: Optional[str] = Header(default=None)):
     if not row:
         raise HTTPException(status_code=401, detail="Session is invalid or expired.")
     return dict(row)
+
+class JobUpdate(BaseModel):
+    title: str = Field(min_length=3, max_length=160)
+    location: str = Field(default="", max_length=160)
+    description: str = Field(min_length=20, max_length=12000)
+    skills: list[str] = Field(min_length=1, max_length=80)
+
 
 class RecruiterSetup(BaseModel):
     email: str = Field(min_length=5, max_length=254)
@@ -310,7 +335,120 @@ def create_job(payload: JobInput, user=Depends(require_recruiter)):
         job_id = cur.fetchone()["id"]
         conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
                      (user["id"], "job.created", "job", job_id, timestamp))
-    return {"id": job_id, "status": "draft"}
+    conn = None
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (job_id, 1, payload.title.strip(), payload.location.strip(), payload.description.strip(),
+             json.dumps([s.strip() for s in payload.skills if s.strip()]), user["id"], timestamp),
+        )
+    return {"id": job_id, "status": "draft", "version": 1}
+
+@router.put("/jobs/{job_id}")
+def update_job(job_id: int, payload: JobUpdate, user=Depends(require_recruiter)):
+    import json
+    skills = [s.strip() for s in payload.skills if s.strip()]
+    if not skills:
+        raise HTTPException(status_code=422, detail="At least one required skill is needed.")
+    timestamp = now_iso()
+    with connect() as conn:
+        current = conn.execute(
+            "SELECT id FROM jobs WHERE id=? AND created_by=?", (job_id, user["id"])
+        ).fetchone()
+        if not current:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        version = conn.execute(
+            "SELECT COALESCE(MAX(version_number),0)+1 AS next_version FROM job_versions WHERE job_id=?",
+            (job_id,),
+        ).fetchone()["next_version"]
+        encoded_skills = json.dumps(skills)
+        conn.execute(
+            """UPDATE jobs SET title=?,location=?,description=?,skills=?,updated_at=?
+               WHERE id=? AND created_by=?""",
+            (payload.title.strip(), payload.location.strip(), payload.description.strip(),
+             encoded_skills, timestamp, job_id, user["id"]),
+        )
+        conn.execute(
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (job_id, version, payload.title.strip(), payload.location.strip(),
+             payload.description.strip(), encoded_skills, user["id"], timestamp),
+        )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "job.updated.version:" + str(version), "job", job_id, timestamp),
+        )
+    return {"success": True, "job_id": job_id, "version": version}
+
+
+@router.post("/jobs/{job_id}/duplicate", status_code=201)
+def duplicate_job(job_id: int, user=Depends(require_recruiter)):
+    import json
+    timestamp = now_iso()
+    with connect() as conn:
+        source = conn.execute(
+            "SELECT title,location,description,skills FROM jobs WHERE id=? AND created_by=?",
+            (job_id, user["id"]),
+        ).fetchone()
+        if not source:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        title = (source["title"] + " (Copy)")[:160]
+        cur = conn.execute(
+            """INSERT INTO jobs(title,location,description,skills,status,created_by,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?) RETURNING id""",
+            (title, source["location"], source["description"], source["skills"],
+             "draft", user["id"], timestamp, timestamp),
+        )
+        new_id = cur.fetchone()["id"]
+        conn.execute(
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (new_id, 1, title, source["location"], source["description"], source["skills"], user["id"], timestamp),
+        )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "job.duplicated", "job", new_id, timestamp),
+        )
+    return {"id": new_id, "status": "draft", "version": 1}
+
+
+@router.post("/jobs/{job_id}/lifecycle")
+def update_job_lifecycle(job_id: int, status: str = Form(...), user=Depends(require_recruiter)):
+    allowed = {"paused", "closed", "archived"}
+    if status not in allowed:
+        raise HTTPException(status_code=422, detail="Status must be paused, closed, or archived.")
+    timestamp = now_iso()
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE jobs SET status=?,updated_at=? WHERE id=? AND created_by=?",
+            (status, timestamp, job_id, user["id"]),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "job.lifecycle:" + status, "job", job_id, timestamp),
+        )
+    return {"success": True, "status": status}
+
+
+@router.get("/recruiter/jobs/{job_id}/versions")
+def recruiter_job_versions(job_id: int, user=Depends(require_recruiter)):
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT v.version_number,v.title,v.location,v.description,v.skills,v.created_at
+               FROM job_versions v JOIN jobs j ON j.id=v.job_id
+               WHERE v.job_id=? AND j.created_by=? ORDER BY v.version_number DESC""",
+            (job_id, user["id"]),
+        ).fetchall()
+    if not rows:
+        with connect() as conn:
+            owned = conn.execute("SELECT id FROM jobs WHERE id=? AND created_by=?", (job_id, user["id"])).fetchone()
+        if not owned:
+            raise HTTPException(status_code=404, detail="Job not found.")
+    return [{**dict(row), "skills": json.loads(row["skills"])} for row in rows]
+
 
 @router.post("/jobs/{job_id}/publish")
 def publish_job(job_id: int, user=Depends(require_recruiter)):
