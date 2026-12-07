@@ -714,7 +714,7 @@ def recruiter_application_detail(application_id: int, user=Depends(require_recru
 
 
 class ApplicationStatusUpdate(BaseModel):
-    status: str = Field(pattern="^(received|reviewed|interview|on_hold|not_selected|hired)$")
+    status: str = Field(pattern="^(received|reviewed|under_review|shortlisted|rejected|contacted|interview|on_hold|not_selected|hired)$")
 
 
 @router.patch("/recruiter/applications/{application_id}/status")
