@@ -1048,3 +1048,19 @@ footer a:hover{color:var(--blue)}
 
 /* Public profile JD + resume matching option */
 .match-option{padding:20px 22px;margin:4px 0 8px;border:1px solid #dce5ef;border-radius:8px;background:#f7faff}.match-option h3{margin:0 0 8px;color:var(--navy);font:700 16px Manrope,sans-serif}.match-option p{margin:0 0 14px;color:var(--muted);font-size:13px;line-height:1.7}.match-option select{width:100%;padding:13px 14px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink);font:inherit;margin-top:7px}.optional-tag{font:600 10px "DM Sans",sans-serif;color:var(--blue);background:#eaf2ff;border-radius:20px;padding:4px 8px;vertical-align:middle}
+
+
+/* Candidate registration success popup */
+body.modal-open{overflow:hidden}
+.registration-modal[hidden]{display:none}
+.registration-modal{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:22px;background:rgba(9,25,46,.68);backdrop-filter:blur(5px)}
+.registration-modal-card{width:min(100%,460px);padding:38px 34px 32px;background:#fff;border:1px solid #e3eaf3;border-radius:14px;box-shadow:0 28px 90px rgba(5,20,42,.28);text-align:center;animation:registration-modal-in .22s ease-out}
+.registration-modal-icon{width:58px;height:58px;margin:0 auto 18px;border-radius:50%;display:grid;place-items:center;background:#e5f8ef;color:#16865f;font-size:30px;font-weight:800}
+.registration-modal-card h2{margin:0 0 12px;color:#102746;font:800 25px/1.2 Manrope,sans-serif;letter-spacing:-.6px}
+.registration-modal-card p{margin:0 auto 24px;max-width:350px;color:#68788d;font-size:14px;line-height:1.75}
+.registration-modal-close,.registration-modal-report{width:100%;margin:0 0 10px}
+.registration-modal-report[hidden]{display:none}
+.registration-modal-close{background:#edf3fb;color:#102746;box-shadow:none}
+.registration-modal-close:hover{background:#dfeafa}
+@keyframes registration-modal-in{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media(prefers-reduced-motion:reduce){.registration-modal-card{animation:none}}
