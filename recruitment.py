@@ -503,7 +503,7 @@ async def apply_to_job(
         raise HTTPException(status_code=413, detail="Resume must be 5 MB or smaller.")
     if not data:
         raise HTTPException(status_code=400, detail="The uploaded resume is empty.")
-    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\\x03\\x04")
+    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
     if not valid:
         raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
     if suffix == ".docx":
