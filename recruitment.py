@@ -42,14 +42,16 @@ CREATE TABLE IF NOT EXISTS recruiter_sessions (
 );
 CREATE TABLE IF NOT EXISTS jobs (
  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
- description TEXT NOT NULL, skills TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft',
+ description TEXT NOT NULL, skills TEXT NOT NULL, work_arrangement TEXT NOT NULL DEFAULT '', employment_type TEXT NOT NULL DEFAULT '',
+ work_authorization TEXT NOT NULL DEFAULT '', experience TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft',
  created_by INTEGER NOT NULL REFERENCES recruiters(id), created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS job_versions (
  id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
  version_number INTEGER NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
- description TEXT NOT NULL, skills TEXT NOT NULL, created_by INTEGER NOT NULL REFERENCES recruiters(id),
+ description TEXT NOT NULL, skills TEXT NOT NULL, work_arrangement TEXT NOT NULL DEFAULT '', employment_type TEXT NOT NULL DEFAULT '',
+ work_authorization TEXT NOT NULL DEFAULT '', experience TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL REFERENCES recruiters(id),
  created_at TEXT NOT NULL, UNIQUE(job_id, version_number)
 );
 CREATE TABLE IF NOT EXISTS applications (
@@ -163,6 +165,13 @@ def init_recruitment_store():
                 if statement.strip():
                     conn.execute(statement)
             conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_text TEXT NOT NULL DEFAULT ''")
+            for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
+                conn.execute(f"ALTER TABLE job_versions ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
+            for table in ("jobs", "job_versions"):
+                conn.execute(f"UPDATE {table} SET work_arrangement='Onsite / Hybrid (as per client requirement)' WHERE work_arrangement=''")
+                conn.execute(f"UPDATE {table} SET employment_type='W2 Only' WHERE employment_type=''")
+                conn.execute(f"UPDATE {table} SET work_authorization='Must be eligible to work on W2' WHERE work_authorization=''")
             conn.execute(
                 """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
                    SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
@@ -176,6 +185,14 @@ def init_recruitment_store():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)").fetchall()}
         if "resume_text" not in columns:
             conn.execute("ALTER TABLE applications ADD COLUMN resume_text TEXT NOT NULL DEFAULT ''")
+        for table in ("jobs", "job_versions"):
+            existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            conn.execute(f"UPDATE {table} SET work_arrangement='Onsite / Hybrid (as per client requirement)' WHERE work_arrangement=''")
+            conn.execute(f"UPDATE {table} SET employment_type='W2 Only' WHERE employment_type=''")
+            conn.execute(f"UPDATE {table} SET work_authorization='Must be eligible to work on W2' WHERE work_authorization=''")
         conn.execute(
             """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
                SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
@@ -224,6 +241,10 @@ class JobUpdate(BaseModel):
     location: str = Field(default="", max_length=160)
     description: str = Field(min_length=20, max_length=12000)
     skills: list[str] = Field(min_length=1, max_length=80)
+    work_arrangement: str = Field(default="Onsite / Hybrid (as per client requirement)", max_length=160)
+    employment_type: str = Field(default="W2 Only", max_length=120)
+    work_authorization: str = Field(default="Must be eligible to work on W2", max_length=240)
+    experience: str = Field(default="", max_length=160)
 
 
 class RecruiterSetup(BaseModel):
@@ -245,6 +266,10 @@ class JobInput(BaseModel):
     location: str = Field(default="", max_length=160)
     description: str = Field(min_length=20, max_length=12000)
     skills: list[str] = Field(min_length=1, max_length=80)
+    work_arrangement: str = Field(default="Onsite / Hybrid (as per client requirement)", max_length=160)
+    employment_type: str = Field(default="W2 Only", max_length=120)
+    work_authorization: str = Field(default="Must be eligible to work on W2", max_length=240)
+    experience: str = Field(default="", max_length=160)
 
 @router.post("/setup")
 def setup_first_recruiter(payload: RecruiterSetup):
@@ -350,17 +375,19 @@ def create_job(payload: JobInput, user=Depends(require_recruiter)):
     import json
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO jobs(title,location,description,skills,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
-            (payload.title.strip(), payload.location.strip(), payload.description.strip(),
-             json.dumps([s.strip() for s in payload.skills if s.strip()]), "draft", user["id"], timestamp, timestamp),
+            """INSERT INTO jobs(title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,status,created_by,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+            (payload.title.strip(), payload.location.strip(), payload.description.strip(), json.dumps([s.strip() for s in payload.skills if s.strip()]),
+             payload.work_arrangement.strip(), payload.employment_type.strip(), payload.work_authorization.strip(), payload.experience.strip(),
+             "draft", user["id"], timestamp, timestamp),
         )
         job_id = cur.fetchone()["id"]
         encoded_skills = json.dumps([s.strip() for s in payload.skills if s.strip()])
         conn.execute(
-            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
-               VALUES(?,?,?,?,?,?,?,?)""",
-            (job_id, 1, payload.title.strip(), payload.location.strip(), payload.description.strip(),
-             encoded_skills, user["id"], timestamp),
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (job_id, 1, payload.title.strip(), payload.location.strip(), payload.description.strip(), encoded_skills,
+             payload.work_arrangement.strip(), payload.employment_type.strip(), payload.work_authorization.strip(), payload.experience.strip(), user["id"], timestamp),
         )
         conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
                      (user["id"], "job.created", "job", job_id, timestamp))
@@ -385,16 +412,16 @@ def update_job(job_id: int, payload: JobUpdate, user=Depends(require_recruiter))
         ).fetchone()["next_version"]
         encoded_skills = json.dumps(skills)
         conn.execute(
-            """UPDATE jobs SET title=?,location=?,description=?,skills=?,updated_at=?
+            """UPDATE jobs SET title=?,location=?,description=?,skills=?,work_arrangement=?,employment_type=?,work_authorization=?,experience=?,updated_at=?
                WHERE id=? AND created_by=?""",
-            (payload.title.strip(), payload.location.strip(), payload.description.strip(),
-             encoded_skills, timestamp, job_id, user["id"]),
+            (payload.title.strip(), payload.location.strip(), payload.description.strip(), encoded_skills,
+             payload.work_arrangement.strip(), payload.employment_type.strip(), payload.work_authorization.strip(), payload.experience.strip(), timestamp, job_id, user["id"]),
         )
         conn.execute(
-            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
-               VALUES(?,?,?,?,?,?,?,?)""",
-            (job_id, version, payload.title.strip(), payload.location.strip(),
-             payload.description.strip(), encoded_skills, user["id"], timestamp),
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (job_id, version, payload.title.strip(), payload.location.strip(), payload.description.strip(), encoded_skills,
+             payload.work_arrangement.strip(), payload.employment_type.strip(), payload.work_authorization.strip(), payload.experience.strip(), user["id"], timestamp),
         )
         conn.execute(
             "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
@@ -409,23 +436,23 @@ def duplicate_job(job_id: int, user=Depends(require_recruiter)):
     timestamp = now_iso()
     with connect() as conn:
         source = conn.execute(
-            "SELECT title,location,description,skills FROM jobs WHERE id=? AND created_by=?",
+            "SELECT title,location,description,skills,work_arrangement,employment_type,work_authorization,experience FROM jobs WHERE id=? AND created_by=?",
             (job_id, user["id"]),
         ).fetchone()
         if not source:
             raise HTTPException(status_code=404, detail="Job not found.")
         title = (source["title"] + " (Copy)")[:160]
         cur = conn.execute(
-            """INSERT INTO jobs(title,location,description,skills,status,created_by,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?) RETURNING id""",
-            (title, source["location"], source["description"], source["skills"],
+            """INSERT INTO jobs(title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,status,created_by,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+            (title, source["location"], source["description"], source["skills"], source["work_arrangement"], source["employment_type"], source["work_authorization"], source["experience"],
              "draft", user["id"], timestamp, timestamp),
         )
         new_id = cur.fetchone()["id"]
         conn.execute(
-            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
-               VALUES(?,?,?,?,?,?,?,?)""",
-            (new_id, 1, title, source["location"], source["description"], source["skills"], user["id"], timestamp),
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (new_id, 1, title, source["location"], source["description"], source["skills"], source["work_arrangement"], source["employment_type"], source["work_authorization"], source["experience"], user["id"], timestamp),
         )
         conn.execute(
             "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
@@ -459,7 +486,7 @@ def recruiter_job_versions(job_id: int, user=Depends(require_recruiter)):
     import json
     with connect() as conn:
         rows = conn.execute(
-            """SELECT v.version_number,v.title,v.location,v.description,v.skills,v.created_at
+            """SELECT v.version_number,v.title,v.location,v.description,v.skills,v.work_arrangement,v.employment_type,v.work_authorization,v.experience,v.created_at
                FROM job_versions v JOIN jobs j ON j.id=v.job_id
                WHERE v.job_id=? AND j.created_by=? ORDER BY v.version_number DESC""",
             (job_id, user["id"]),
@@ -486,10 +513,12 @@ def publish_job(job_id: int, user=Depends(require_recruiter)):
 @router.get("/jobs")
 def public_jobs():
     with connect() as conn:
-        rows = conn.execute("SELECT id,title,location,description,skills,created_at FROM jobs WHERE status='published' ORDER BY created_at DESC").fetchall()
+        rows = conn.execute("SELECT id,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,created_at FROM jobs WHERE status='published' ORDER BY created_at DESC").fetchall()
     import json
     return [{"id": r["id"], "title": r["title"], "location": r["location"],
              "description": r["description"], "skills": json.loads(r["skills"]),
+             "work_arrangement": r["work_arrangement"], "employment_type": r["employment_type"],
+             "work_authorization": r["work_authorization"], "experience": r["experience"],
              "created_at": r["created_at"]} for r in rows]
 
 @router.post("/jobs/{job_id}/applications", status_code=201)
@@ -703,7 +732,7 @@ def recruiter_jobs(user=Depends(require_recruiter)):
     import json
     with connect() as conn:
         rows = conn.execute(
-            """SELECT j.id,j.title,j.location,j.description,j.skills,j.status,j.created_at,
+            """SELECT j.id,j.title,j.location,j.description,j.skills,j.work_arrangement,j.employment_type,j.work_authorization,j.experience,j.status,j.created_at,
                       COUNT(a.id) AS applications_count
                FROM jobs j LEFT JOIN applications a ON a.job_id=j.id
                WHERE j.created_by=? GROUP BY j.id ORDER BY j.created_at DESC""",
