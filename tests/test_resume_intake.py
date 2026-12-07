@@ -107,3 +107,19 @@ def test_candidate_resume_rejects_missing_consent(recruitment_module):
             _request(), job_id, "Candidate Name", "candidate@example.com", "", False, "", upload,
         ))
     assert exc.value.status_code == 422
+
+
+@pytest.mark.parametrize("status", [
+    "received", "under_review", "shortlisted", "rejected", "contacted",
+    "interview", "on_hold", "hired",
+])
+def test_recruiter_review_statuses_are_supported(status):
+    from recruitment import ApplicationStatusUpdate
+    assert ApplicationStatusUpdate(status=status).status == status
+
+
+def test_unknown_recruiter_review_status_is_rejected():
+    from pydantic import ValidationError
+    from recruitment import ApplicationStatusUpdate
+    with pytest.raises(ValidationError):
+        ApplicationStatusUpdate(status="auto_reject")
