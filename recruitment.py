@@ -1,0 +1,777 @@
+"""Isolated recruitment feature API.
+
+Development-only SQLite store is separate from the existing enquiries database.
+Set RECRUITMENT_DATABASE_PATH locally. Production staging must use a dedicated
+RECRUITMENT_DATABASE_URL adapter and private object storage before real data.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import os
+import re
+import secrets
+import socket
+import sqlite3
+from urllib.parse import urlsplit
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, Request
+from pydantic import BaseModel, Field
+
+router = APIRouter(prefix="/api/v1/recruitment", tags=["recruitment"])
+DB_PATH = os.getenv("RECRUITMENT_DATABASE_PATH", str(Path(__file__).resolve().parent / "recruitment_dev.sqlite3"))
+MAX_RESUME_BYTES = 5 * 1024 * 1024
+REPORT_TTL_HOURS = 72
+TOKEN_PEPPER = os.getenv("RECRUITMENT_TOKEN_PEPPER")
+LOGIN_ATTEMPTS: dict[str, list[float]] = {}
+APPLICATION_ATTEMPTS: dict[str, list[float]] = {}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS recruiters (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE,
+ password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'recruiter',
+ created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recruiter_sessions (
+ token_hash TEXT PRIMARY KEY, recruiter_id INTEGER NOT NULL REFERENCES recruiters(id),
+ expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
+ description TEXT NOT NULL, skills TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft',
+ created_by INTEGER NOT NULL REFERENCES recruiters(id), created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS job_versions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
+ version_number INTEGER NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
+ description TEXT NOT NULL, skills TEXT NOT NULL, created_by INTEGER NOT NULL REFERENCES recruiters(id),
+ created_at TEXT NOT NULL, UNIQUE(job_id, version_number)
+);
+CREATE TABLE IF NOT EXISTS applications (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
+ name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
+ resume_name TEXT NOT NULL, resume_bytes BLOB NOT NULL, resume_sha256 TEXT NOT NULL,
+ consent_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received',
+ resume_text TEXT NOT NULL DEFAULT '', match_score INTEGER, match_details TEXT, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recruitment_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_recruitment_applications_job ON applications(job_id, created_at);
+CREATE TABLE IF NOT EXISTS candidate_report_tokens (
+ token_hash TEXT PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
+ expires_at TEXT NOT NULL, revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS recruitment_audit (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, recruiter_id INTEGER, action TEXT NOT NULL,
+ target_type TEXT NOT NULL, target_id INTEGER, created_at TEXT NOT NULL
+);
+"""
+
+RECRUITMENT_DATABASE_URL = os.getenv("RECRUITMENT_DATABASE_URL")
+
+logger = logging.getLogger("tech_talent_usa.recruitment")
+
+class HybridRow(dict):
+    """Mapping row that also supports SQLite-style integer indexing."""
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return tuple(self.values())[key]
+        return super().__getitem__(key)
+
+def _hybrid_row(cursor):
+    # PostgreSQL commands such as CREATE TABLE and DROP TABLE have no row description.
+    if cursor.description is None:
+        return None
+    columns = [column.name for column in cursor.description]
+    return lambda values: HybridRow(zip(columns, values))
+
+class PostgresConnection:
+    """Small compatibility layer for the existing parameterized SQL in this module."""
+    def __init__(self, conn):
+        self._conn = conn
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        self._conn.__exit__(exc_type, exc, tb)
+    def execute(self, sql, params=()):
+        return self._conn.execute(sql.replace("?", "%s"), params)
+
+def connect():
+    if RECRUITMENT_DATABASE_URL:
+        import psycopg
+        # Log only the hostname and DNS outcome; never log credentials or the URI.
+        parsed = urlsplit(RECRUITMENT_DATABASE_URL.strip())
+        hostname = parsed.hostname
+        if not hostname:
+            logger.error("Recruitment PostgreSQL URL has no parseable hostname.")
+            raise RuntimeError("RECRUITMENT_DATABASE_URL must contain a valid database hostname.")
+        try:
+            ipv4_addresses = sorted({
+                item[4][0]
+                for item in socket.getaddrinfo(
+                    hostname, parsed.port or 5432,
+                    family=socket.AF_INET, type=socket.SOCK_STREAM,
+                )
+            })
+            if not ipv4_addresses:
+                raise RuntimeError("The recruitment PostgreSQL hostname has no IPv4 address.")
+            hostaddr = ipv4_addresses[0]
+            logger.warning(
+                "Recruitment PostgreSQL DNS resolved host=%s ipv4_count=%s; using resolved address.",
+                hostname, len(ipv4_addresses),
+            )
+        except socket.gaierror as exc:
+            logger.error("Recruitment PostgreSQL DNS lookup failed host=%s error=%s", hostname, exc.__class__.__name__)
+            raise
+        # Pass hostaddr to libpq to avoid a second, potentially failing DNS lookup.
+        # Keep the hostname in conninfo for TLS certificate/hostname verification.
+        conn = psycopg.connect(
+            RECRUITMENT_DATABASE_URL.strip().replace("postgres://", "postgresql://", 1),
+            hostaddr=hostaddr,
+            row_factory=_hybrid_row,
+            connect_timeout=10,
+        )
+        return PostgresConnection(conn)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+def postgres_schema_sql():
+    """Translate the canonical recruitment schema to PostgreSQL DDL."""
+    return (
+        SCHEMA
+        .replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+        # Keep foreign-key column widths aligned with BIGSERIAL primary keys.
+        .replace("recruiter_id INTEGER", "recruiter_id BIGINT")
+        .replace("job_id INTEGER", "job_id BIGINT")
+        .replace("application_id INTEGER", "application_id BIGINT")
+        .replace("created_by INTEGER", "created_by BIGINT")
+        .replace("target_id INTEGER", "target_id BIGINT")
+        .replace(" BLOB ", " BYTEA ")
+    )
+
+def init_recruitment_store():
+    if RECRUITMENT_DATABASE_URL:
+        # Keep this database separate from the main website enquiry database.
+        with connect() as conn:
+            for statement in postgres_schema_sql().split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_text TEXT NOT NULL DEFAULT ''")
+            conn.execute(
+                """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+                   SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
+                   FROM jobs j WHERE NOT EXISTS
+                   (SELECT 1 FROM job_versions v WHERE v.job_id=j.id)"""
+            )
+        return
+    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    with connect() as conn:
+        conn.executescript(SCHEMA)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)").fetchall()}
+        if "resume_text" not in columns:
+            conn.execute("ALTER TABLE applications ADD COLUMN resume_text TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+               SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
+               FROM jobs j WHERE NOT EXISTS
+               (SELECT 1 FROM job_versions v WHERE v.job_id=j.id)"""
+        )
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+def hash_secret(secret: str) -> str:
+    salt = secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac("sha256", secret.encode(), salt, 310000)
+    return salt.hex() + "$" + derived.hex()
+
+def verify_secret(secret: str, encoded: str) -> bool:
+    try:
+        salt_hex, digest_hex = encoded.split("$", 1)
+        candidate = hashlib.pbkdf2_hmac("sha256", secret.encode(), bytes.fromhex(salt_hex), 310000)
+        return hmac.compare_digest(candidate.hex(), digest_hex)
+    except (ValueError, TypeError):
+        return False
+
+def token_digest(token: str) -> str:
+    if not TOKEN_PEPPER or len(TOKEN_PEPPER) < 32:
+        raise RuntimeError("RECRUITMENT_TOKEN_PEPPER must be configured with at least 32 characters.")
+    return hmac.new(TOKEN_PEPPER.encode(), token.encode(), hashlib.sha256).hexdigest()
+
+def require_recruiter(authorization: Optional[str] = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Recruiter authentication required.")
+    token = authorization[7:].strip()
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT r.id, r.email, r.role FROM recruiter_sessions s
+               JOIN recruiters r ON r.id=s.recruiter_id
+               WHERE s.token_hash=? AND s.expires_at>?""",
+            (token_digest(token), now_iso()),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=401, detail="Session is invalid or expired.")
+    return dict(row)
+
+class JobUpdate(BaseModel):
+    title: str = Field(min_length=3, max_length=160)
+    location: str = Field(default="", max_length=160)
+    description: str = Field(min_length=20, max_length=12000)
+    skills: list[str] = Field(min_length=1, max_length=80)
+
+
+class RecruiterSetup(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=12, max_length=200)
+    setup_key: str = Field(min_length=16, max_length=200)
+
+class RecruiterLogin(BaseModel):
+    email: str
+    password: str
+
+class RecruiterRecovery(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=12, max_length=200)
+    recovery_key: str = Field(min_length=24, max_length=200)
+
+class JobInput(BaseModel):
+    title: str = Field(min_length=3, max_length=160)
+    location: str = Field(default="", max_length=160)
+    description: str = Field(min_length=20, max_length=12000)
+    skills: list[str] = Field(min_length=1, max_length=80)
+
+@router.post("/setup")
+def setup_first_recruiter(payload: RecruiterSetup):
+    expected = os.getenv("RECRUITMENT_SETUP_KEY")
+    if not expected or not hmac.compare_digest(payload.setup_key, expected):
+        raise HTTPException(status_code=403, detail="Recruiter setup is not enabled.")
+    with connect() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM recruiters").fetchone()[0]
+        if count:
+            raise HTTPException(status_code=409, detail="Initial recruiter has already been created.")
+        conn.execute(
+            "INSERT INTO recruiters(email,password_hash,role,created_at) VALUES(?,?,?,?)",
+            (payload.email.lower().strip(), hash_secret(payload.password), "admin", now_iso()),
+        )
+    return {"success": True, "message": "Initial recruiter account created."}
+
+@router.post("/recover")
+def recover_recruiter_password(payload: RecruiterRecovery):
+    expected = os.getenv("RECRUITMENT_RECOVERY_KEY")
+    if not expected or not hmac.compare_digest(payload.recovery_key, expected):
+        raise HTTPException(status_code=403, detail="Account recovery is not enabled or the recovery key is invalid.")
+    email = payload.email.lower().strip()
+    with connect() as conn:
+        row = conn.execute("SELECT id FROM recruiters WHERE email=?", (email,)).fetchone()
+        if not row:
+            # Do not disclose whether an account exists.
+            return {"success": True, "message": "If the account exists, its password has been updated."}
+        conn.execute("UPDATE recruiters SET password_hash=? WHERE id=?",
+                     (hash_secret(payload.password), row["id"]))
+        # Force every active session for this account to sign in again.
+        conn.execute("DELETE FROM recruiter_sessions WHERE recruiter_id=?", (row["id"],))
+    return {"success": True, "message": "Password updated. Please sign in with the new password."}
+
+@router.post("/login")
+def recruiter_login(payload: RecruiterLogin, request: Request):
+    ip = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc).timestamp()
+    attempts = [stamp for stamp in LOGIN_ATTEMPTS.get(ip, []) if now - stamp < 600]
+    if len(attempts) >= 8:
+        raise HTTPException(status_code=429, detail="Too many sign-in attempts. Please wait 10 minutes.")
+    attempts.append(now)
+    LOGIN_ATTEMPTS[ip] = attempts
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM recruiters WHERE email=?", (payload.email.lower().strip(),)).fetchone()
+        if not row or not verify_secret(payload.password, row["password_hash"]):
+            raise HTTPException(status_code=401, detail="Invalid email or password.")
+        LOGIN_ATTEMPTS.pop(ip, None)
+        token = secrets.token_urlsafe(40)
+        expires = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
+        conn.execute("INSERT INTO recruiter_sessions(token_hash,recruiter_id,expires_at) VALUES(?,?,?)",
+                     (token_digest(token), row["id"], expires))
+    return {"access_token": token, "token_type": "bearer", "expires_at": expires}
+
+@router.post("/logout")
+def recruiter_logout(user=Depends(require_recruiter), authorization: str = Header(...)):
+    token = authorization[7:].strip()
+    with connect() as conn:
+        conn.execute("DELETE FROM recruiter_sessions WHERE token_hash=?", (token_digest(token),))
+    return {"success": True}
+
+@router.post("/jobs/parse")
+async def parse_job_description(
+    jd_file: UploadFile = File(...),
+    user=Depends(require_recruiter),
+):
+    """Extract text from an uploaded JD so the recruiter can review it before publishing."""
+    filename = Path(jd_file.filename or "").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=400, detail="Job description must be PDF or DOCX.")
+    data = await jd_file.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Job description must be 5 MB or smaller.")
+    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
+    if not valid:
+        raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
+    if suffix == ".docx":
+        import io, zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = set(archive.namelist())
+                if "[Content_Types].xml" not in names or "word/document.xml" not in names:
+                    raise ValueError("Invalid DOCX package")
+                if len(names) > 2000 or sum(info.file_size for info in archive.infolist()) > 25 * 1024 * 1024:
+                    raise ValueError("DOCX package exceeds safety limits")
+        except (zipfile.BadZipFile, ValueError):
+            raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
+    from matching import extract_resume_text, suggest_jd_skills
+    try:
+        extracted = extract_resume_text(filename, data)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read this job description. Try another PDF or DOCX file.")
+    if len(extracted.strip()) < 20:
+        raise HTTPException(status_code=422, detail="No readable job description text was found. Please use a text-based PDF or DOCX.")
+    return {"filename": filename, "extracted_text": extracted,
+            "suggested_skills": suggest_jd_skills(extracted),
+            "message": "JD text extracted. Review the title, suggested skills and description before creating the draft."}
+
+
+@router.post("/jobs", status_code=201)
+def create_job(payload: JobInput, user=Depends(require_recruiter)):
+    timestamp = now_iso()
+    import json
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO jobs(title,location,description,skills,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+            (payload.title.strip(), payload.location.strip(), payload.description.strip(),
+             json.dumps([s.strip() for s in payload.skills if s.strip()]), "draft", user["id"], timestamp, timestamp),
+        )
+        job_id = cur.fetchone()["id"]
+        encoded_skills = json.dumps([s.strip() for s in payload.skills if s.strip()])
+        conn.execute(
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (job_id, 1, payload.title.strip(), payload.location.strip(), payload.description.strip(),
+             encoded_skills, user["id"], timestamp),
+        )
+        conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+                     (user["id"], "job.created", "job", job_id, timestamp))
+    return {"id": job_id, "status": "draft", "version": 1}
+
+@router.put("/jobs/{job_id}")
+def update_job(job_id: int, payload: JobUpdate, user=Depends(require_recruiter)):
+    import json
+    skills = [s.strip() for s in payload.skills if s.strip()]
+    if not skills:
+        raise HTTPException(status_code=422, detail="At least one required skill is needed.")
+    timestamp = now_iso()
+    with connect() as conn:
+        current = conn.execute(
+            "SELECT id FROM jobs WHERE id=? AND created_by=?", (job_id, user["id"])
+        ).fetchone()
+        if not current:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        version = conn.execute(
+            "SELECT COALESCE(MAX(version_number),0)+1 AS next_version FROM job_versions WHERE job_id=?",
+            (job_id,),
+        ).fetchone()["next_version"]
+        encoded_skills = json.dumps(skills)
+        conn.execute(
+            """UPDATE jobs SET title=?,location=?,description=?,skills=?,updated_at=?
+               WHERE id=? AND created_by=?""",
+            (payload.title.strip(), payload.location.strip(), payload.description.strip(),
+             encoded_skills, timestamp, job_id, user["id"]),
+        )
+        conn.execute(
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (job_id, version, payload.title.strip(), payload.location.strip(),
+             payload.description.strip(), encoded_skills, user["id"], timestamp),
+        )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "job.updated.version:" + str(version), "job", job_id, timestamp),
+        )
+    return {"success": True, "job_id": job_id, "version": version}
+
+
+@router.post("/jobs/{job_id}/duplicate", status_code=201)
+def duplicate_job(job_id: int, user=Depends(require_recruiter)):
+    import json
+    timestamp = now_iso()
+    with connect() as conn:
+        source = conn.execute(
+            "SELECT title,location,description,skills FROM jobs WHERE id=? AND created_by=?",
+            (job_id, user["id"]),
+        ).fetchone()
+        if not source:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        title = (source["title"] + " (Copy)")[:160]
+        cur = conn.execute(
+            """INSERT INTO jobs(title,location,description,skills,status,created_by,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?) RETURNING id""",
+            (title, source["location"], source["description"], source["skills"],
+             "draft", user["id"], timestamp, timestamp),
+        )
+        new_id = cur.fetchone()["id"]
+        conn.execute(
+            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (new_id, 1, title, source["location"], source["description"], source["skills"], user["id"], timestamp),
+        )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "job.duplicated", "job", new_id, timestamp),
+        )
+    return {"id": new_id, "status": "draft", "version": 1}
+
+
+@router.post("/jobs/{job_id}/lifecycle")
+def update_job_lifecycle(job_id: int, status: str = Form(...), user=Depends(require_recruiter)):
+    allowed = {"paused", "closed", "archived"}
+    if status not in allowed:
+        raise HTTPException(status_code=422, detail="Status must be paused, closed, or archived.")
+    timestamp = now_iso()
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE jobs SET status=?,updated_at=? WHERE id=? AND created_by=?",
+            (status, timestamp, job_id, user["id"]),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "job.lifecycle:" + status, "job", job_id, timestamp),
+        )
+    return {"success": True, "status": status}
+
+
+@router.get("/recruiter/jobs/{job_id}/versions")
+def recruiter_job_versions(job_id: int, user=Depends(require_recruiter)):
+    import json
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT v.version_number,v.title,v.location,v.description,v.skills,v.created_at
+               FROM job_versions v JOIN jobs j ON j.id=v.job_id
+               WHERE v.job_id=? AND j.created_by=? ORDER BY v.version_number DESC""",
+            (job_id, user["id"]),
+        ).fetchall()
+    if not rows:
+        with connect() as conn:
+            owned = conn.execute("SELECT id FROM jobs WHERE id=? AND created_by=?", (job_id, user["id"])).fetchone()
+        if not owned:
+            raise HTTPException(status_code=404, detail="Job not found.")
+    return [{**dict(row), "skills": json.loads(row["skills"])} for row in rows]
+
+
+@router.post("/jobs/{job_id}/publish")
+def publish_job(job_id: int, user=Depends(require_recruiter)):
+    with connect() as conn:
+        cur = conn.execute("UPDATE jobs SET status='published',updated_at=? WHERE id=? AND created_by=?",
+                           (now_iso(), job_id, user["id"]))
+        if cur.rowcount != 1:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+                     (user["id"], "job.published", "job", job_id, now_iso()))
+    return {"success": True, "status": "published"}
+
+@router.get("/jobs")
+def public_jobs():
+    with connect() as conn:
+        rows = conn.execute("SELECT id,title,location,description,skills,created_at FROM jobs WHERE status='published' ORDER BY created_at DESC").fetchall()
+    import json
+    return [{"id": r["id"], "title": r["title"], "location": r["location"],
+             "description": r["description"], "skills": json.loads(r["skills"]),
+             "created_at": r["created_at"]} for r in rows]
+
+@router.post("/jobs/{job_id}/applications", status_code=201)
+async def apply_to_job(
+    request: Request,
+    job_id: int,
+    name: str = Form(..., min_length=2, max_length=120),
+    email: str = Form(..., min_length=5, max_length=254),
+    phone: str = Form("", max_length=30),
+    consent: bool = Form(False),
+    website: str = Form("", max_length=300),
+    resume: UploadFile = File(...),
+):
+    """Accept a validated resume and atomically persist its application and private report token."""
+    if website.strip():
+        raise HTTPException(status_code=400, detail="Unable to process this submission.")
+    if not consent:
+        raise HTTPException(status_code=422, detail="Consent is required.")
+    email = email.strip().lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise HTTPException(status_code=422, detail="Please enter a valid email address.")
+    candidate_name = name.strip()
+    if len(candidate_name) < 2:
+        raise HTTPException(status_code=422, detail="Please enter your full name.")
+
+    filename = Path(resume.filename or "").name
+    suffix = Path(filename).suffix.lower()
+    filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename).strip(" .")[:180] or ("resume" + suffix)
+    if suffix not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=400, detail="Resume must be PDF or DOCX.")
+    data = await resume.read(MAX_RESUME_BYTES + 1)
+    if len(data) > MAX_RESUME_BYTES:
+        raise HTTPException(status_code=413, detail="Resume must be 5 MB or smaller.")
+    if not data:
+        raise HTTPException(status_code=400, detail="The uploaded resume is empty.")
+    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
+    if not valid:
+        raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
+    if suffix == ".docx":
+        import io, zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                infos = archive.infolist()
+                names = {info.filename for info in infos}
+                expanded_size = sum(info.file_size for info in infos)
+                suspicious_ratio = any(
+                    info.file_size > 1024 * 1024 and
+                    info.file_size / max(info.compress_size, 1) > 1000
+                    for info in infos
+                )
+                if ("[Content_Types].xml" not in names or "word/document.xml" not in names
+                    or len(infos) > 2000 or expanded_size > 25 * 1024 * 1024
+                    or suspicious_ratio or any(info.flag_bits & 0x1 for info in infos)):
+                    raise ValueError("Invalid or unsafe DOCX package")
+                if archive.testzip() is not None:
+                    raise ValueError("Corrupt DOCX package")
+        except (zipfile.BadZipFile, ValueError, OSError):
+            raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
+
+    client_ip = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc).timestamp()
+    attempts = [stamp for stamp in APPLICATION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
+    if len(attempts) >= 5:
+        raise HTTPException(status_code=429, detail="Too many applications. Please wait a few minutes and try again.")
+
+    with connect() as conn:
+        job = conn.execute(
+            "SELECT id,skills FROM jobs WHERE id=? AND status='published'", (job_id,)
+        ).fetchone()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    import json
+    from matching import extract_resume_text, score_resume
+    try:
+        resume_text = extract_resume_text(filename, data)
+        if not resume_text.strip():
+            raise ValueError("No selectable text found")
+        match_result = score_resume(resume_text, json.loads(job["skills"]))
+        app_status = "analyzed"
+    except Exception:
+        resume_text = ""
+        match_result = {
+            "engine": "deterministic-keyword-v1", "score": None, "skills": [],
+            "limitations": ["Parsing failed or no selectable text was found. Manual review is required."]
+        }
+        app_status = "needs_manual_review"
+
+    # Generate and validate the report digest before writing anything, so a missing
+    # pepper cannot leave an application without its private report credential.
+    report_token = secrets.token_urlsafe(36)
+    report_digest = token_digest(report_token)
+    timestamp = now_iso()
+    expires = (datetime.now(timezone.utc) + timedelta(hours=REPORT_TTL_HOURS)).isoformat()
+    digest = hashlib.sha256(data).hexdigest()
+    attempts.append(now)
+    APPLICATION_ATTEMPTS[client_ip] = attempts
+    if len(APPLICATION_ATTEMPTS) > 2000:
+        APPLICATION_ATTEMPTS.clear()
+
+    with connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,
+                       consent_at,status,resume_text,match_score,match_details,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+            (job_id, candidate_name, email, phone.strip(), filename, data, digest,
+             timestamp, app_status, resume_text, match_result.get("score"),
+             json.dumps(match_result), timestamp),
+        )
+        app_id = cur.fetchone()["id"]
+        conn.execute(
+            "INSERT INTO candidate_report_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
+            (report_digest, app_id, expires),
+        )
+    return {
+        "success": True, "application_id": app_id, "report_token": report_token,
+        "report_expires_at": expires,
+        "message": "Application received. Keep your private report link safe."
+    }
+
+@router.get("/candidate-report/{token}")
+def candidate_report(token: str):
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT a.id,a.name,a.status,a.match_score,a.match_details,t.expires_at,t.revoked_at
+               FROM candidate_report_tokens t JOIN applications a ON a.id=t.application_id
+               WHERE t.token_hash=?""", (token_digest(token),)
+        ).fetchone()
+    if not row or row["revoked_at"] or row["expires_at"] <= now_iso():
+        raise HTTPException(status_code=404, detail="This private report link is invalid or expired.")
+    import json
+    details = json.loads(row["match_details"]) if row["match_details"] else None
+    return {"candidate_name": row["name"], "application_status": row["status"],
+            "match_score": row["match_score"], "matching_details": details,
+            "notice": "Resume-based matching is an advisory aid. A skill not identified in a resume is not proof that the candidate lacks it."}
+
+@router.get("/recruiter/applications")
+def recruiter_applications(user=Depends(require_recruiter)):
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT a.id,a.job_id,a.name,a.email,a.status,a.match_score,a.created_at,j.title
+               FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE j.created_by=? ORDER BY a.created_at DESC""", (user["id"],)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+@router.get("/recruiter/applications/{application_id}/resume")
+def recruiter_resume(application_id: int, user=Depends(require_recruiter)):
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT a.resume_name,a.resume_bytes FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE a.id=? AND j.created_by=?""", (application_id, user["id"])
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    from fastapi.responses import Response
+    media = "application/pdf" if row["resume_name"].lower().endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return Response(content=row["resume_bytes"], media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="{row["resume_name"]}"',
+                             "Cache-Control": "private, no-store"})
+
+@router.get("/health")
+def recruitment_health():
+    return {
+        "status": "ok",
+        "store": "postgresql" if RECRUITMENT_DATABASE_URL else "isolated_local_sqlite",
+        "persistent_storage_configured": bool(RECRUITMENT_DATABASE_URL),
+        "real_candidate_data_enabled": False,
+    }
+
+
+@router.post("/recruiter/applications/{application_id}/analyze")
+def analyze_application(application_id: int, user=Depends(require_recruiter)):
+    """Run or retry deterministic resume parsing/matching for an authorized application."""
+    import json
+    from matching import extract_resume_text, score_resume
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT a.id,a.resume_name,a.resume_bytes,j.skills
+               FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE a.id=? AND j.created_by=?""",
+            (application_id, user["id"]),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    try:
+        text = extract_resume_text(row["resume_name"], row["resume_bytes"])
+        if not text.strip():
+            raise ValueError("No selectable text could be extracted.")
+        result = score_resume(text, json.loads(row["skills"]))
+        status = "analyzed"
+    except Exception:
+        result = {"engine": "deterministic-keyword-v1", "score": None, "skills": [],
+                  "limitations": ["Parsing failed or no selectable text was found. Manual review is required."]}
+        text = ""
+        status = "needs_manual_review"
+    with connect() as conn:
+        conn.execute(
+            "UPDATE applications SET resume_text=?,status=?,match_score=?,match_details=? WHERE id=?",
+            (text, status, result.get("score"), json.dumps(result), application_id),
+        )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "application.analyzed", "application", application_id, now_iso()),
+        )
+    return {"application_id": application_id, "status": status, "matching": result}
+
+
+@router.get("/recruiter/jobs")
+def recruiter_jobs(user=Depends(require_recruiter)):
+    import json
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT j.id,j.title,j.location,j.description,j.skills,j.status,j.created_at,
+                      COUNT(a.id) AS applications_count
+               FROM jobs j LEFT JOIN applications a ON a.job_id=j.id
+               WHERE j.created_by=? GROUP BY j.id ORDER BY j.created_at DESC""",
+            (user["id"],),
+        ).fetchall()
+    return [{**dict(r), "skills": json.loads(r["skills"])} for r in rows]
+
+
+@router.get("/recruiter/me")
+def recruiter_me(user=Depends(require_recruiter)):
+    return {"id": user["id"], "email": user["email"], "role": user["role"]}
+
+
+@router.get("/recruiter/applications/{application_id}")
+def recruiter_application_detail(application_id: int, user=Depends(require_recruiter)):
+    import json
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT a.id,a.job_id,a.name,a.email,a.phone,a.status,a.match_score,a.match_details,
+                      a.created_at,a.resume_name,j.title AS job_title
+               FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE a.id=? AND j.created_by=?""",
+            (application_id, user["id"]),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    result = dict(row)
+    result["matching_details"] = json.loads(result.pop("match_details")) if result.get("match_details") else None
+    return result
+
+
+class ApplicationStatusUpdate(BaseModel):
+    status: str = Field(pattern="^(received|reviewed|under_review|shortlisted|rejected|contacted|interview|on_hold|not_selected|hired)$")
+
+
+@router.patch("/recruiter/applications/{application_id}/status")
+def update_application_status(application_id: int, payload: ApplicationStatusUpdate, user=Depends(require_recruiter)):
+    with connect() as conn:
+        cur = conn.execute(
+            """UPDATE applications SET status=? WHERE id=? AND job_id IN
+               (SELECT id FROM jobs WHERE created_by=?)""",
+            (payload.status, application_id, user["id"]),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(status_code=404, detail="Application not found.")
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "application.status_changed:" + payload.status, "application", application_id, now_iso()),
+        )
+    return {"success": True, "status": payload.status}
+
+
+@router.post("/recruiter/applications/{application_id}/report/revoke")
+def revoke_candidate_report(application_id: int, user=Depends(require_recruiter)):
+    with connect() as conn:
+        owned = conn.execute(
+            """SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE a.id=? AND j.created_by=?""",
+            (application_id, user["id"]),
+        ).fetchone()
+        if not owned:
+            raise HTTPException(status_code=404, detail="Application not found.")
+        conn.execute(
+            "UPDATE candidate_report_tokens SET revoked_at=? WHERE application_id=? AND revoked_at IS NULL",
+            (now_iso(), application_id),
+        )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (user["id"], "candidate_report.revoked", "application", application_id, now_iso()),
+        )
+    return {"success": True, "message": "Candidate report links revoked."}
