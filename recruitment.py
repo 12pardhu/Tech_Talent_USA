@@ -168,6 +168,10 @@ def init_recruitment_store():
             for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
                 conn.execute(f"ALTER TABLE job_versions ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
+            for table in ("jobs", "job_versions"):
+                conn.execute(f"UPDATE {table} SET work_arrangement='Onsite / Hybrid (as per client requirement)' WHERE work_arrangement=''")
+                conn.execute(f"UPDATE {table} SET employment_type='W2 Only' WHERE employment_type=''")
+                conn.execute(f"UPDATE {table} SET work_authorization='Must be eligible to work on W2' WHERE work_authorization=''")
             conn.execute(
                 """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
                    SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
@@ -186,6 +190,9 @@ def init_recruitment_store():
             for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
                 if column not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            conn.execute(f"UPDATE {table} SET work_arrangement='Onsite / Hybrid (as per client requirement)' WHERE work_arrangement=''")
+            conn.execute(f"UPDATE {table} SET employment_type='W2 Only' WHERE employment_type=''")
+            conn.execute(f"UPDATE {table} SET work_authorization='Must be eligible to work on W2' WHERE work_authorization=''")
         conn.execute(
             """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
                SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
@@ -234,7 +241,7 @@ class JobUpdate(BaseModel):
     location: str = Field(default="", max_length=160)
     description: str = Field(min_length=20, max_length=12000)
     skills: list[str] = Field(min_length=1, max_length=80)
-    work_arrangement: str = Field(default="", max_length=160)
+    work_arrangement: str = Field(default="Onsite / Hybrid (as per client requirement)", max_length=160)
     employment_type: str = Field(default="W2 Only", max_length=120)
     work_authorization: str = Field(default="Must be eligible to work on W2", max_length=240)
     experience: str = Field(default="", max_length=160)
@@ -259,7 +266,7 @@ class JobInput(BaseModel):
     location: str = Field(default="", max_length=160)
     description: str = Field(min_length=20, max_length=12000)
     skills: list[str] = Field(min_length=1, max_length=80)
-    work_arrangement: str = Field(default="", max_length=160)
+    work_arrangement: str = Field(default="Onsite / Hybrid (as per client requirement)", max_length=160)
     employment_type: str = Field(default="W2 Only", max_length=120)
     work_authorization: str = Field(default="Must be eligible to work on W2", max_length=240)
     experience: str = Field(default="", max_length=160)
