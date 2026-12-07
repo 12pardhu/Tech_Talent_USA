@@ -333,16 +333,15 @@ def create_job(payload: JobInput, user=Depends(require_recruiter)):
              json.dumps([s.strip() for s in payload.skills if s.strip()]), "draft", user["id"], timestamp, timestamp),
         )
         job_id = cur.fetchone()["id"]
-        conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-                     (user["id"], "job.created", "job", job_id, timestamp))
-    conn = None
-    with connect() as conn:
+        encoded_skills = json.dumps([s.strip() for s in payload.skills if s.strip()])
         conn.execute(
             """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
                VALUES(?,?,?,?,?,?,?,?)""",
             (job_id, 1, payload.title.strip(), payload.location.strip(), payload.description.strip(),
-             json.dumps([s.strip() for s in payload.skills if s.strip()]), user["id"], timestamp),
+             encoded_skills, user["id"], timestamp),
         )
+        conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+                     (user["id"], "job.created", "job", job_id, timestamp))
     return {"id": job_id, "status": "draft", "version": 1}
 
 @router.put("/jobs/{job_id}")
