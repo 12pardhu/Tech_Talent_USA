@@ -1,0 +1,48 @@
+from fastapi.testclient import TestClient
+
+
+def test_recruiter_password_recovery_requires_key_and_revokes_sessions(tmp_path, monkeypatch):
+    import main
+    import recruitment
+
+    monkeypatch.setattr(recruitment, "DB_PATH", str(tmp_path / "recruitment.sqlite3"))
+    monkeypatch.setattr(recruitment, "TOKEN_PEPPER", "unit-test-pepper")
+    monkeypatch.setattr(main, "SQLITE_PATH", str(tmp_path / "enquiries.sqlite3"))
+    monkeypatch.setattr(main, "DATABASE_URL", None)
+    monkeypatch.setenv("RECRUITMENT_SETUP_KEY", "test-setup-key")
+    monkeypatch.setenv("RECRUITMENT_RECOVERY_KEY", "test-recovery-key")
+    monkeypatch.setenv("RECRUITMENT_STAGING_MODE", "true")
+
+    with TestClient(main.app) as client:
+        created = client.post("/api/v1/recruitment/setup", json={
+            "email": "admin@example.com",
+            "password": "Initial-Password-123!",
+            "setup_key": "test-setup-key",
+        })
+        assert created.status_code == 200
+        login = client.post("/api/v1/recruitment/login", json={
+            "email": "admin@example.com", "password": "Initial-Password-123!"
+        })
+        assert login.status_code == 200
+        old_headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+
+        denied = client.post("/api/v1/recruitment/recover", json={
+            "email": "admin@example.com",
+            "password": "Replacement-Password-456!",
+            "recovery_key": "incorrect-key",
+        })
+        assert denied.status_code == 403
+
+        recovered = client.post("/api/v1/recruitment/recover", json={
+            "email": "admin@example.com",
+            "password": "Replacement-Password-456!",
+            "recovery_key": "test-recovery-key",
+        })
+        assert recovered.status_code == 200
+        assert client.get("/api/v1/recruitment/recruiter/me", headers=old_headers).status_code == 401
+        assert client.post("/api/v1/recruitment/login", json={
+            "email": "admin@example.com", "password": "Initial-Password-123!"
+        }).status_code == 401
+        assert client.post("/api/v1/recruitment/login", json={
+            "email": "admin@example.com", "password": "Replacement-Password-456!"
+        }).status_code == 200
