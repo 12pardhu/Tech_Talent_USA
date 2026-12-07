@@ -487,7 +487,7 @@ async def apply_to_job(
     if not consent:
         raise HTTPException(status_code=422, detail="Consent is required.")
     email = email.strip().lower()
-    if not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+", email):
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         raise HTTPException(status_code=422, detail="Please enter a valid email address.")
     candidate_name = name.strip()
     if len(candidate_name) < 2:
