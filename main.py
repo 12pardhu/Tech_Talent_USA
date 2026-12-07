@@ -278,6 +278,76 @@ def deliver_notification(payload: dict):
     except Exception:
         logger.exception("Unexpected error while sending candidate notification")
 
+
+def deliver_candidate_confirmation(payload: dict):
+    """Send a receipt email to the candidate after their profile is saved."""
+    import html
+    import json
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    api_key = os.getenv("RESEND_API_KEY")
+    sender = os.getenv("RESEND_FROM", "Tech Talent USA <onboarding@resend.dev>")
+    contact_email = os.getenv("CONTACT_EMAIL", "").strip()
+    recipient = str(payload.get("email") or "").strip()
+    if not api_key or not recipient:
+        logger.error("Candidate confirmation skipped: email configuration is incomplete")
+        return
+
+    candidate_name = html.escape(str(payload.get("name") or "there"))
+    safe_contact = html.escape(contact_email)
+    contact_line = (
+        f'<p style="font-size:13px;color:#64748b;line-height:1.7;">Questions? Contact us at '
+        f'<a href="mailto:{safe_contact}" style="color:#2467d5;">{safe_contact}</a>.</p>'
+        if contact_email else ""
+    )
+    html_body = f"""<!doctype html>
+<html><body style="margin:0;padding:24px;background:#f3f6fa;font-family:Arial,Helvetica,sans-serif;color:#172033;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e5eaf1;border-radius:12px;overflow:hidden;">
+<tr><td style="padding:26px 30px;background:#102746;color:#fff;"><div style="font-size:12px;letter-spacing:2px;font-weight:700;color:#b9d4f2;">TECH TALENT USA</div><div style="font-size:24px;font-weight:700;margin-top:9px;">We received your profile</div></td></tr>
+<tr><td style="padding:28px 30px;"><p style="font-size:16px;color:#102746;font-weight:700;">Hello {candidate_name},</p>
+<p style="font-size:14px;line-height:1.8;color:#526174;">Thank you for registering with Tech Talent USA. Your professional profile has been received successfully.</p>
+<p style="font-size:14px;line-height:1.8;color:#526174;">Our team may review your experience and contact you if a relevant opportunity becomes available. Registration does not guarantee an interview, placement, or job offer.</p>
+{contact_line}
+<p style="font-size:13px;color:#64748b;margin-top:24px;">Thank you,<br><strong style="color:#102746;">Tech Talent USA Team</strong></p></td></tr>
+<tr><td style="padding:16px 30px;background:#f6f8fb;border-top:1px solid #e8edf3;font-size:11px;color:#7b8797;">This is an automated confirmation of your candidate registration.</td></tr></table></body></html>"""
+    body = {
+        "from": sender,
+        "to": [recipient],
+        "subject": "We received your profile – Tech Talent USA",
+        "text": (
+            f"Hello {payload.get('name') or 'there'},\n\n"
+            "Thank you for registering with Tech Talent USA. Your professional profile has been received successfully. "
+            "Our team may review your experience and contact you if a relevant opportunity becomes available. "
+            "Registration does not guarantee an interview, placement, or job offer.\n\n"
+            "Thank you,\nTech Talent USA Team"
+        ),
+        "html": html_body,
+    }
+    if contact_email:
+        body["reply_to"] = contact_email
+    request = Request(
+        "https://api.resend.com/emails",
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "TechTalentUSA/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=20) as response:
+            result = json.loads(response.read().decode("utf-8"))
+            logger.info("Resend accepted candidate confirmation; message_id=%s", result.get("id"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        logger.error("Resend rejected candidate confirmation: status=%s response=%s", exc.code, detail)
+    except (URLError, TimeoutError, OSError):
+        logger.exception("Resend HTTPS request failed while sending candidate confirmation")
+    except Exception:
+        logger.exception("Unexpected error while sending candidate confirmation")
+
 @app.post("/api/enquiries", status_code=201)
 async def submit_enquiry(
     request: Request,
@@ -382,4 +452,5 @@ async def submit_enquiry(
     if resume_bytes:
         notification["resume_content_base64"] = base64.b64encode(resume_bytes).decode("ascii")
     background_tasks.add_task(deliver_notification, notification)
+    background_tasks.add_task(deliver_candidate_confirmation, notification)
     return {"success": True, "enquiry_id": enquiry_id, "message": "Your profile has been received."}
