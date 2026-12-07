@@ -147,9 +147,16 @@ def recruitment_careers_page():
 def recruitment_apply_page():
     return (ROOT / "static" / "apply.html").read_text(encoding="utf-8")
 
-@app.get("/recruiter", response_class=HTMLResponse)
-def recruiter_dashboard_page():
+@app.get("/recruiterworkspace", response_class=HTMLResponse)
+def recruiter_workspace_page():
+    """Recruiter workspace at the branded public-facing path."""
     return (ROOT / "static" / "recruiter.html").read_text(encoding="utf-8")
+
+@app.get("/recruiter", include_in_schema=False)
+def recruiter_dashboard_legacy_redirect():
+    """Keep the previous recruiter URL working."""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url="/recruiterworkspace", status_code=308)
 
 @app.get("/candidate-report", response_class=HTMLResponse)
 def candidate_report_page():
