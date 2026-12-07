@@ -481,23 +481,18 @@ async def apply_to_job(
     website: str = Form("", max_length=300),
     resume: UploadFile = File(...),
 ):
+    """Accept a validated resume and atomically persist its application and private report token."""
     if website.strip():
         raise HTTPException(status_code=400, detail="Unable to process this submission.")
-    client_ip = request.client.host if request.client else "unknown"
-    now = datetime.now(timezone.utc).timestamp()
-    attempts = [stamp for stamp in APPLICATION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
-    if len(attempts) >= 5:
-        raise HTTPException(status_code=429, detail="Too many applications. Please wait a few minutes and try again.")
-    attempts.append(now)
-    APPLICATION_ATTEMPTS[client_ip] = attempts
-    if len(APPLICATION_ATTEMPTS) > 2000:
-        APPLICATION_ATTEMPTS.clear()
     if not consent:
         raise HTTPException(status_code=422, detail="Consent is required.")
-    with connect() as conn:
-        job = conn.execute("SELECT id FROM jobs WHERE id=? AND status='published'", (job_id,)).fetchone()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found.")
+    email = email.strip().lower()
+    if not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+", email):
+        raise HTTPException(status_code=422, detail="Please enter a valid email address.")
+    candidate_name = name.strip()
+    if len(candidate_name) < 2:
+        raise HTTPException(status_code=422, detail="Please enter your full name.")
+
     filename = Path(resume.filename or "").name
     suffix = Path(filename).suffix.lower()
     filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename).strip(" .")[:180] or ("resume" + suffix)
@@ -506,52 +501,92 @@ async def apply_to_job(
     data = await resume.read(MAX_RESUME_BYTES + 1)
     if len(data) > MAX_RESUME_BYTES:
         raise HTTPException(status_code=413, detail="Resume must be 5 MB or smaller.")
-    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
+    if not data:
+        raise HTTPException(status_code=400, detail="The uploaded resume is empty.")
+    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\\x03\\x04")
     if not valid:
         raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
     if suffix == ".docx":
         import io, zipfile
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                names = set(archive.namelist())
-                if "[Content_Types].xml" not in names or "word/document.xml" not in names:
-                    raise ValueError("Not a valid DOCX package")
-                if len(names) > 2000 or sum(info.file_size for info in archive.infolist()) > 25 * 1024 * 1024:
-                    raise ValueError("DOCX package exceeds safety limits")
-        except (zipfile.BadZipFile, ValueError):
+                infos = archive.infolist()
+                names = {info.filename for info in infos}
+                expanded_size = sum(info.file_size for info in infos)
+                suspicious_ratio = any(
+                    info.file_size > 1024 * 1024 and
+                    info.file_size / max(info.compress_size, 1) > 1000
+                    for info in infos
+                )
+                if ("[Content_Types].xml" not in names or "word/document.xml" not in names
+                    or len(infos) > 2000 or expanded_size > 25 * 1024 * 1024
+                    or suspicious_ratio or any(info.flag_bits & 0x1 for info in infos)):
+                    raise ValueError("Invalid or unsafe DOCX package")
+                if archive.testzip() is not None:
+                    raise ValueError("Corrupt DOCX package")
+        except (zipfile.BadZipFile, ValueError, OSError):
             raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
+
+    client_ip = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc).timestamp()
+    attempts = [stamp for stamp in APPLICATION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
+    if len(attempts) >= 5:
+        raise HTTPException(status_code=429, detail="Too many applications. Please wait a few minutes and try again.")
+
+    with connect() as conn:
+        job = conn.execute(
+            "SELECT id,skills FROM jobs WHERE id=? AND status='published'", (job_id,)
+        ).fetchone()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    import json
+    from matching import extract_resume_text, score_resume
+    try:
+        resume_text = extract_resume_text(filename, data)
+        if not resume_text.strip():
+            raise ValueError("No selectable text found")
+        match_result = score_resume(resume_text, json.loads(job["skills"]))
+        app_status = "analyzed"
+    except Exception:
+        resume_text = ""
+        match_result = {
+            "engine": "deterministic-keyword-v1", "score": None, "skills": [],
+            "limitations": ["Parsing failed or no selectable text was found. Manual review is required."]
+        }
+        app_status = "needs_manual_review"
+
+    # Generate and validate the report digest before writing anything, so a missing
+    # pepper cannot leave an application without its private report credential.
+    report_token = secrets.token_urlsafe(36)
+    report_digest = token_digest(report_token)
+    timestamp = now_iso()
+    expires = (datetime.now(timezone.utc) + timedelta(hours=REPORT_TTL_HOURS)).isoformat()
     digest = hashlib.sha256(data).hexdigest()
+    attempts.append(now)
+    APPLICATION_ATTEMPTS[client_ip] = attempts
+    if len(APPLICATION_ATTEMPTS) > 2000:
+        APPLICATION_ATTEMPTS.clear()
+
     with connect() as conn:
         cur = conn.execute(
-            """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,consent_at,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",
-            (job_id, name.strip(), email.strip().lower(), phone.strip(), filename, data, digest, now_iso(), now_iso()),
+            """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,
+                       consent_at,status,resume_text,match_score,match_details,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+            (job_id, candidate_name, email, phone.strip(), filename, data, digest,
+             timestamp, app_status, resume_text, match_result.get("score"),
+             json.dumps(match_result), timestamp),
         )
         app_id = cur.fetchone()["id"]
-        import json
-        from matching import extract_resume_text, score_resume
-        try:
-            job_skills = conn.execute("SELECT skills FROM jobs WHERE id=?", (job_id,)).fetchone()["skills"]
-            resume_text = extract_resume_text(filename, data)
-            if not resume_text.strip():
-                raise ValueError("No selectable text found")
-            match_result = score_resume(resume_text, json.loads(job_skills))
-            app_status = "analyzed"
-        except Exception:
-            resume_text = ""
-            match_result = {"engine":"deterministic-keyword-v1","score":None,"skills":[],
-                            "limitations":["Parsing failed or no selectable text was found. Manual review is required."]}
-            app_status = "needs_manual_review"
-        conn.execute("UPDATE applications SET resume_text=?,status=?,match_score=?,match_details=? WHERE id=?",
-                     (resume_text, app_status, match_result.get("score"), json.dumps(match_result), app_id))
-    report_token = secrets.token_urlsafe(36)
-    expires = (datetime.now(timezone.utc) + timedelta(hours=REPORT_TTL_HOURS)).isoformat()
-    with connect() as conn:
-        conn.execute("INSERT INTO candidate_report_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
-                     (token_digest(report_token), app_id, expires))
-    return {"success": True, "application_id": app_id, "report_token": report_token,
-            "report_expires_at": expires,
-            "message": "Application received. Keep your private report link safe."}
+        conn.execute(
+            "INSERT INTO candidate_report_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
+            (report_digest, app_id, expires),
+        )
+    return {
+        "success": True, "application_id": app_id, "report_token": report_token,
+        "report_expires_at": expires,
+        "message": "Application received. Keep your private report link safe."
+    }
 
 @router.get("/candidate-report/{token}")
 def candidate_report(token: str):
