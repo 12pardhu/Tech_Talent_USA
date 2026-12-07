@@ -1,17 +1,17 @@
 (()=>{const API="/api/v1/recruitment",q=new URLSearchParams(location.search),$=s=>document.querySelector(s),token=()=>sessionStorage.getItem("ttusa_recruiter_token")||"",auth=()=>({"Authorization":"Bearer "+token()});async function req(path,opts={}){const r=await fetch(API+path,{...opts,headers:{...(opts.headers||{}),...(opts.auth?auth():{})}});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.detail||"Request failed ("+r.status+")");return d}function msg(el,text,ok=false){if(el){el.textContent=text;el.className="message"+(ok?" success":"")}}function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function detectExperience(text){
  const source=String(text||"").replace(/[–—]/g,"-");
- const range=source.match(/(?:minimum|min\\.?|at least )?\\b(\\d{1,2})\\s*(?:-|to)\\s*(\\d{1,2})\\s*(?:years?|yrs?)\\b/i);
+ const range=source.match(/(?:minimum|min\.?|at least )?\b(\d{1,2})\s*(?:-|to)\s*(\d{1,2})\s*(?:years?|yrs?)\b/i);
  if(range)return range[1]+"–"+range[2]+" Years";
- const plus=source.match(/\\b(\\d{1,2})\\s*(?:\\+|plus)\\s*(?:years?|yrs?)\\b/i);
+ const plus=source.match(/\b(\d{1,2})\s*(?:\+|plus)\s*(?:years?|yrs?)\b/i);
  if(plus)return plus[1]+"+ Years";
- const minimum=source.match(/\\b(?:minimum|min\\.?|at least|more than|over)\\s+(\\d{1,2})\\s*(?:years?|yrs?)\\b/i);
+ const minimum=source.match(/\b(?:minimum|min\.?|at least|more than|over)\s+(\d{1,2})\s*(?:years?|yrs?)\b/i);
  if(minimum)return minimum[1]+"+ Years";
- const ofExperience=source.match(/\\b(\\d{1,2})\\s*(?:years?|yrs?)\\s+(?:of\\s+)?(?:relevant\\s+)?(?:experience|exp)\\b/i);
+ const ofExperience=source.match(/\b(\d{1,2})\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+)?(?:experience|exp)\b/i);
  if(ofExperience)return ofExperience[1]+" Years";
- const experienceOf=source.match(/\\b(?:experience|exp)\\s*(?:of|:|=)\\s*(\\d{1,2})\\s*(?:years?|yrs?)\\b/i);
+ const experienceOf=source.match(/\b(?:experience|exp)\s*(?:of|:|=)\s*(\d{1,2})\s*(?:years?|yrs?)\b/i);
  if(experienceOf)return experienceOf[1]+" Years";
- if(/\\b(?:fresher|entry[- ]level|no experience required)\\b/i.test(source))return "Fresher";
+ if(/\b(?:fresher|entry[- ]level|no experience required)\b/i.test(source))return "Fresher";
  return "";
 }
 async function recruiter(){if(!$("#auth"))return;const authBox=$("#auth"),work=$("#workspace");async function show(){try{const me=await req("/recruiter/me",{auth:true});authBox.hidden=true;work.hidden=false;$("#identity").textContent=me.email+" · "+me.role;await jobs();await apps()}catch{authBox.hidden=false;work.hidden=true}}$("#login").onsubmit=async e=>{e.preventDefault();const p=Object.fromEntries(new FormData(e.target));try{const d=await req("/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(p)});sessionStorage.setItem("ttusa_recruiter_token",d.access_token);msg($("#authmsg"),"Signed in.",true);show()}catch(x){msg($("#authmsg"),x.message)}};$("#setup").onsubmit=async e=>{e.preventDefault();try{await req("/setup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});msg($("#authmsg"),"Admin created. Sign in now.",true)}catch(x){msg($("#authmsg"),x.message)}};$("#logout").onclick=async()=>{try{await req("/logout",{method:"POST",auth:true})}catch{}sessionStorage.removeItem("ttusa_recruiter_token");show()};const experienceField=$("#jobform [name=experience]");
