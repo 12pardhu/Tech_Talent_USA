@@ -434,6 +434,7 @@ def update_job_lifecycle(job_id: int, status: str = Form(...), user=Depends(requ
 
 @router.get("/recruiter/jobs/{job_id}/versions")
 def recruiter_job_versions(job_id: int, user=Depends(require_recruiter)):
+    import json
     with connect() as conn:
         rows = conn.execute(
             """SELECT v.version_number,v.title,v.location,v.description,v.skills,v.created_at
