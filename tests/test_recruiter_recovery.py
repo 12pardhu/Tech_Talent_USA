@@ -6,7 +6,7 @@ def test_recruiter_password_recovery_requires_key_and_revokes_sessions(tmp_path,
     import recruitment
 
     monkeypatch.setattr(recruitment, "DB_PATH", str(tmp_path / "recruitment.sqlite3"))
-    monkeypatch.setattr(recruitment, "TOKEN_PEPPER", "unit-test-pepper")
+    monkeypatch.setattr(recruitment, "TOKEN_PEPPER", "unit-test-token-pepper-value-at-least-32-chars")
     monkeypatch.setattr(main, "SQLITE_PATH", str(tmp_path / "enquiries.sqlite3"))
     monkeypatch.setattr(main, "DATABASE_URL", None)
     monkeypatch.setenv("RECRUITMENT_SETUP_KEY", "test-setup-key-value-123456")
