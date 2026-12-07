@@ -130,6 +130,11 @@ def process_page():
 def present_future_page():
     return (ROOT / "static" / "present-future.html").read_text(encoding="utf-8")
 
+@app.get("/job-requirements", response_class=HTMLResponse)
+def job_requirements_page():
+    """Public candidate-facing job requirements and resume matching page."""
+    return (ROOT / "static" / "present-future.html").read_text(encoding="utf-8")
+
 @app.get("/contact", response_class=HTMLResponse)
 def contact_page():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
