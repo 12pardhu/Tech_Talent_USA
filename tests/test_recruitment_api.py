@@ -65,6 +65,8 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
             "location": "Texas",
             "description": "Build and maintain Python APIs and production services.",
             "skills": ["Python", "FastAPI", "PostgreSQL", "Java"],
+            "work_arrangement": "Hybrid", "employment_type": "W2 Only",
+            "work_authorization": "Must be eligible to work on W2", "experience": "5+ Years",
         })
         assert job.status_code == 201
         job_id = job.json()["id"]
@@ -74,6 +76,8 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         )
         assert first_versions.status_code == 200
         assert [item["version_number"] for item in first_versions.json()] == [1]
+        assert first_versions.json()[0]["experience"] == "5+ Years"
+        assert first_versions.json()[0]["work_arrangement"] == "Hybrid"
 
         update = client.put(
             f"/api/v1/recruitment/jobs/{job_id}", headers=headers, json={
@@ -81,6 +85,8 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
                 "location": "Texas",
                 "description": "Build and maintain secure Python APIs and production services.",
                 "skills": ["Python", "FastAPI", "PostgreSQL", "Java"],
+                "work_arrangement": "Onsite", "employment_type": "W2 Only",
+                "work_authorization": "Must be eligible to work on W2", "experience": "8–10 Years",
             },
         )
         assert update.status_code == 200, update.text
@@ -89,6 +95,8 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
             f"/api/v1/recruitment/recruiter/jobs/{job_id}/versions", headers=headers
         )
         assert [item["version_number"] for item in versions.json()] == [2, 1]
+        assert versions.json()[0]["experience"] == "8–10 Years"
+        assert versions.json()[1]["experience"] == "5+ Years"
 
         duplicate = client.post(
             f"/api/v1/recruitment/jobs/{job_id}/duplicate", headers=headers
@@ -105,6 +113,10 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
 
         assert client.post(f"/api/v1/recruitment/jobs/{job_id}/publish", headers=headers).status_code == 200
         assert len(client.get("/api/v1/recruitment/jobs").json()) == 1
+        public_job = client.get("/api/v1/recruitment/jobs").json()[0]
+        assert public_job["work_arrangement"] == "Onsite"
+        assert public_job["employment_type"] == "W2 Only"
+        assert public_job["experience"] == "8–10 Years"
 
         response = client.post(
             f"/api/v1/recruitment/jobs/{job_id}/applications",
