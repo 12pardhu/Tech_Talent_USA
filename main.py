@@ -232,10 +232,13 @@ def deliver_notification(payload: dict):
 <p style="font-size:12px;line-height:1.6;color:#7b8797;margin:20px 0 0;">This is an automated candidate registration notification from the Tech Talent USA website.</p></td></tr>
 <tr><td style="padding:16px 30px;background:#f6f8fb;border-top:1px solid #e8edf3;font-size:11px;color:#7b8797;">Tech Talent USA · Candidate Profile Notification</td></tr></table></body></html>"""
 
+    # Always notify the official Tech Talent USA inbox, while preserving
+    # the existing primary and secondary admin notification recipients.
     internal_recipient = os.getenv("INTERNAL_NOTIFICATION_EMAIL", "pardhasaradhiganta02@gmail.com").strip()
-    recipients = [recipient]
-    if internal_recipient and internal_recipient.lower() != recipient.lower():
-        recipients.append(internal_recipient)
+    recipients = []
+    for address in (recipient, "info@techtalentusa.com", internal_recipient):
+        if address and address.lower() not in {item.lower() for item in recipients}:
+            recipients.append(address)
     body = {
         "from": os.getenv("RESEND_FROM", "Tech Talent USA <onboarding@resend.dev>"),
         "to": recipients,
@@ -272,6 +275,71 @@ def deliver_notification(payload: dict):
         logger.exception("Resend HTTPS request failed while sending candidate notification")
     except Exception:
         logger.exception("Unexpected error while sending candidate notification")
+
+    # Send a separate acknowledgement to the candidate after their profile
+    # has been successfully stored. A failure here must not affect the admin
+    # notification or the successful form submission response.
+    candidate_email = str(payload.get("email") or "").strip()
+    if candidate_email:
+        candidate_name = html.escape(str(payload.get("name") or "there"))
+        candidate_text = (
+            f"Hi {payload.get('name') or 'there'},\\n\\n"
+            "Thank you for submitting your profile to Tech Talent USA. "
+            "We have successfully received your information"
+            + (f" and your resume ({payload['resume_filename']})" if payload.get("resume_filename") else "")
+            + ".\\n\\n"
+            "Our recruiting team will review your profile and contact you if "
+            "there is a suitable opportunity or if we need additional information. "
+            "Please keep an eye on your inbox.\\n\\n"
+            "Thank you,\\nTech Talent USA Recruiting Team\\n"
+            "info@techtalentusa.com\\nhttps://techtalentusa.com"
+        )
+        candidate_html = f\\"\\"\\"<!doctype html>
+<html><body style="margin:0;padding:24px;background:#f3f6fa;font-family:Arial,Helvetica,sans-serif;color:#172033;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e5eaf1;border-radius:12px;overflow:hidden;">
+<tr><td style="padding:28px 30px;background:#10243a;color:#fff;"><div style="font-size:12px;letter-spacing:2px;font-weight:700;color:#b9d4f2;">TECH TALENT USA</div><div style="font-size:24px;font-weight:700;margin-top:10px;">Thank you for registering!</div></td></tr>
+<tr><td style="padding:28px 30px;"><p style="font-size:16px;">Hi {candidate_name},</p>
+<p style="font-size:14px;line-height:1.7;color:#465568;">Thank you for submitting your profile to <strong>Tech Talent USA</strong>. We have successfully received your information{ " and your resume" if payload.get("resume_filename") else "" }.</p>
+<p style="font-size:14px;line-height:1.7;color:#465568;">Our recruiting team will review your profile and contact you if there is a suitable opportunity or if we need any additional information.</p>
+<p style="font-size:14px;line-height:1.7;color:#465568;">Please keep an eye on your inbox. We appreciate your interest in Tech Talent USA.</p>
+<p style="font-size:14px;line-height:1.7;color:#465568;margin-top:26px;">Best regards,<br><strong>Tech Talent USA Recruiting Team</strong><br><a href="mailto:info@techtalentusa.com" style="color:#1769aa;">info@techtalentusa.com</a><br><a href="https://techtalentusa.com" style="color:#1769aa;">techtalentusa.com</a></p></td></tr>
+<tr><td style="padding:16px 30px;background:#f6f8fb;border-top:1px solid #e8edf3;font-size:11px;color:#7b8797;">This is an automated confirmation that your profile was received. Please do not reply with sensitive personal information.</td></tr>
+</table></body></html>\\"\\"\\"
+        candidate_body = {
+            "from": os.getenv("RESEND_FROM", "Tech Talent USA <notifications@send.techtalentusa.com>"),
+            "to": [candidate_email],
+            "subject": "Thank you for registering with Tech Talent USA",
+            "text": candidate_text,
+            "html": candidate_html,
+        }
+        candidate_request = Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(candidate_body).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "TechTalentUSA/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(candidate_request, timeout=20) as response:
+                candidate_result = json.loads(response.read().decode("utf-8"))
+                logger.info(
+                    "Resend accepted candidate confirmation; message_id=%s",
+                    candidate_result.get("id"),
+                )
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            logger.error(
+                "Resend rejected candidate confirmation: status=%s response=%s",
+                exc.code,
+                detail,
+            )
+        except (URLError, TimeoutError, OSError):
+            logger.exception("Resend HTTPS request failed while sending candidate confirmation")
+        except Exception:
+            logger.exception("Unexpected error while sending candidate confirmation")
 
 
 
