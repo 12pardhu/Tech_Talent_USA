@@ -81,8 +81,15 @@ async def lifespan(app: FastAPI):
         POOL = ConnectionPool(
             conninfo=connection_string,
             min_size=int(os.getenv("DB_POOL_MIN", "1")),
-            max_size=int(os.getenv("DB_POOL_MAX", "10")),
-            timeout=5,
+            max_size=int(os.getenv("DB_POOL_MAX", "3")),
+            timeout=10,
+            # Neon/serverless PostgreSQL may close idle SSL sessions. Validate
+            # pooled connections before handing them to request handlers.
+            check=ConnectionPool.check_connection,
+            # Recycle connections regularly so stale sessions are not reused.
+            max_lifetime=300,
+            max_idle=60,
+            reconnect_timeout=30,
             open=False,
         )
         POOL.open()
