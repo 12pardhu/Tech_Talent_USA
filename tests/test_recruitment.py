@@ -102,3 +102,15 @@ def test_postgres_schema_contains_no_sqlite_only_ddl(monkeypatch):
     assert " BLOB" not in schema
     assert "INTEGER PRIMARY KEY" not in schema
     assert "PRAGMA" not in schema
+
+
+def test_render_production_refuses_ephemeral_sqlite(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECRUITMENT_TOKEN_PEPPER", "test-only-pepper-value-0123456789abcdef")
+    monkeypatch.setenv("RECRUITMENT_DATABASE_PATH", str(tmp_path / "must-not-use.sqlite3"))
+    monkeypatch.setenv("RENDER_SERVICE_ID", "srv-test-production")
+    monkeypatch.delenv("RECRUITMENT_DATABASE_URL", raising=False)
+    import recruitment
+    importlib.reload(recruitment)
+    import pytest
+    with pytest.raises(RuntimeError, match="RECRUITMENT_DATABASE_URL is required on Render"):
+        recruitment.init_recruitment_store()
