@@ -191,9 +191,9 @@ def deliver_notification(payload: dict):
     from urllib.request import Request, urlopen
 
     api_key = os.getenv("RESEND_API_KEY")
-    recipient = os.getenv("CONTACT_EMAIL")
-    if not api_key or not recipient:
-        logger.error("Candidate notification skipped: email configuration is incomplete")
+    recipient = os.getenv("CONTACT_EMAIL", "info@techtalentusa.com").strip()
+    if not api_key:
+        logger.error("Candidate notification skipped: RESEND_API_KEY is not configured")
         return
 
     labels = [
