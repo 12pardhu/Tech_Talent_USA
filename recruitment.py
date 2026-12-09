@@ -158,6 +158,13 @@ def postgres_schema_sql():
     )
 
 def init_recruitment_store():
+    # Render's filesystem is ephemeral. Never silently fall back to a local
+    # SQLite file for recruiter, job, application, or resume records.
+    if os.getenv("RENDER_SERVICE_ID") and not RECRUITMENT_DATABASE_URL:
+        raise RuntimeError(
+            "RECRUITMENT_DATABASE_URL is required on Render; refusing to start "
+            "with ephemeral SQLite storage."
+        )
     if RECRUITMENT_DATABASE_URL:
         # Keep this database separate from the main website enquiry database.
         with connect() as conn:
