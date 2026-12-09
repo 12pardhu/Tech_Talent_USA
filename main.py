@@ -283,18 +283,18 @@ def deliver_notification(payload: dict):
     if candidate_email:
         candidate_name = html.escape(str(payload.get("name") or "there"))
         candidate_text = (
-            f"Hi {payload.get('name') or 'there'},\\n\\n"
+            f"Hi {payload.get('name') or 'there'},\n\n"
             "Thank you for submitting your profile to Tech Talent USA. "
             "We have successfully received your information"
             + (f" and your resume ({payload['resume_filename']})" if payload.get("resume_filename") else "")
-            + ".\\n\\n"
+            + ".\n\n"
             "Our recruiting team will review your profile and contact you if "
             "there is a suitable opportunity or if we need additional information. "
-            "Please keep an eye on your inbox.\\n\\n"
-            "Thank you,\\nTech Talent USA Recruiting Team\\n"
-            "info@techtalentusa.com\\nhttps://techtalentusa.com"
+            "Please keep an eye on your inbox.\n\n"
+            "Thank you,\nTech Talent USA Recruiting Team\n"
+            "info@techtalentusa.com\nhttps://techtalentusa.com"
         )
-        candidate_html = f\\"\\"\\"<!doctype html>
+        candidate_html = f"""<!doctype html>
 <html><body style="margin:0;padding:24px;background:#f3f6fa;font-family:Arial,Helvetica,sans-serif;color:#172033;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e5eaf1;border-radius:12px;overflow:hidden;">
 <tr><td style="padding:28px 30px;background:#10243a;color:#fff;"><div style="font-size:12px;letter-spacing:2px;font-weight:700;color:#b9d4f2;">TECH TALENT USA</div><div style="font-size:24px;font-weight:700;margin-top:10px;">Thank you for registering!</div></td></tr>
@@ -304,7 +304,7 @@ def deliver_notification(payload: dict):
 <p style="font-size:14px;line-height:1.7;color:#465568;">Please keep an eye on your inbox. We appreciate your interest in Tech Talent USA.</p>
 <p style="font-size:14px;line-height:1.7;color:#465568;margin-top:26px;">Best regards,<br><strong>Tech Talent USA Recruiting Team</strong><br><a href="mailto:info@techtalentusa.com" style="color:#1769aa;">info@techtalentusa.com</a><br><a href="https://techtalentusa.com" style="color:#1769aa;">techtalentusa.com</a></p></td></tr>
 <tr><td style="padding:16px 30px;background:#f6f8fb;border-top:1px solid #e8edf3;font-size:11px;color:#7b8797;">This is an automated confirmation that your profile was received. Please do not reply with sensitive personal information.</td></tr>
-</table></body></html>\\"\\"\\"
+</table></body></html>"""
         candidate_body = {
             "from": os.getenv("RESEND_FROM", "Tech Talent USA <notifications@send.techtalentusa.com>"),
             "to": [candidate_email],
