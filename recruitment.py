@@ -528,14 +528,14 @@ async def apply_to_job(
     name: str = Form(..., min_length=2, max_length=120),
     email: str = Form(..., min_length=5, max_length=254),
     phone: str = Form("", max_length=30),
+    consent: bool = Form(False),
+    website: str = Form("", max_length=300),
+    resume: UploadFile = File(...),
     whatsapp_number: str = Form("", max_length=30),
     experience: str = Form("", max_length=80),
     location: str = Form("", max_length=160),
     skills: str = Form("", max_length=1000),
     message: str = Form("", max_length=3000),
-    consent: bool = Form(False),
-    website: str = Form("", max_length=300),
-    resume: UploadFile = File(...),
     background_tasks: BackgroundTasks = None,
 ):
     """Accept a validated resume and atomically persist its application and private report token."""
