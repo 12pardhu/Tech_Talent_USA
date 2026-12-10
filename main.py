@@ -205,6 +205,12 @@ def deliver_notification(payload: dict):
 
     labels = [
         ("name", "Candidate Name"),
+        ("application_id", "Application ID"),
+        ("job_title", "Applied Role"),
+        ("match_score", "Resume Match Score"),
+        ("matching_skills", "Matched Skills"),
+        ("partially_matching_skills", "Partially Matching Skills"),
+        ("missing_skills", "Missing / Not Identified Skills"),
         ("email", "Email Address"),
         ("phone", "Phone Number"),
         ("whatsapp_number", "WhatsApp Number"),
@@ -215,7 +221,8 @@ def deliver_notification(payload: dict):
         ("message", "Additional Details"),
     ]
     rows = []
-    text_lines = ["TECH TALENT USA", "NEW CANDIDATE PROFILE", ""]
+    email_heading = "New Job Application" if payload.get("application_id") else "New Candidate Profile"
+    text_lines = ["TECH TALENT USA", email_heading.upper(), ""]
     for key, label in labels:
         value = str(payload.get(key) or "Not provided")
         text_lines.append(f"{label}: {value}")
@@ -232,7 +239,7 @@ def deliver_notification(payload: dict):
     html_body = f"""<!doctype html>
 <html><body style="margin:0;padding:24px;background:#f3f6fa;font-family:Arial,Helvetica,sans-serif;color:#172033;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:680px;margin:0 auto;background:#fff;border:1px solid #e5eaf1;border-radius:12px;overflow:hidden;">
-<tr><td style="padding:26px 30px;background:#10243a;color:#fff;"><div style="font-size:12px;letter-spacing:2px;font-weight:700;color:#b9d4f2;">TECH TALENT USA</div><div style="font-size:24px;font-weight:700;margin-top:9px;">New Candidate Profile</div><div style="font-size:13px;color:#d4dfeb;margin-top:7px;">A candidate has submitted their profile through your website.</div></td></tr>
+<tr><td style="padding:26px 30px;background:#10243a;color:#fff;"><div style="font-size:12px;letter-spacing:2px;font-weight:700;color:#b9d4f2;">TECH TALENT USA</div><div style="font-size:24px;font-weight:700;margin-top:9px;">{html.escape(email_heading)}</div><div style="font-size:13px;color:#d4dfeb;margin-top:7px;">A candidate has submitted their profile through your website.</div></td></tr>
 <tr><td style="padding:24px 30px 10px;"><div style="font-size:17px;font-weight:700;color:#10243a;">{safe_name}</div><div style="font-size:12px;color:#64748b;margin-top:6px;">Received: {html.escape(submitted_at)}</div></td></tr>
 <tr><td style="padding:18px 30px 28px;"><div style="font-size:15px;font-weight:700;color:#10243a;margin-bottom:10px;">Candidate details</div>
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border:1px solid #e8edf3;border-radius:8px;border-collapse:separate;border-spacing:0;">{''.join(rows)}</table>
@@ -249,7 +256,11 @@ def deliver_notification(payload: dict):
     body = {
         "from": os.getenv("RESEND_FROM", "Tech Talent USA <onboarding@resend.dev>"),
         "to": recipients,
-        "subject": f"New candidate profile: {payload.get('name', 'Website submission')}",
+        "subject": (
+            f"New job application: {payload.get('name', 'Candidate')} — {payload.get('job_title', 'Open role')}"
+            if payload.get("application_id")
+            else f"New candidate profile: {payload.get('name', 'Website submission')}"
+        ),
         "text": "\n".join(text_lines),
         "html": html_body,
     }
@@ -292,7 +303,8 @@ def deliver_notification(payload: dict):
         candidate_text = (
             f"Hi {payload.get('name') or 'there'},\n\n"
             "Thank you for submitting your profile to Tech Talent USA. "
-            "We have successfully received your information"
+            + (f" We have received your application for {payload.get('job_title')}." if payload.get("job_title") else "")
+            + " We have successfully received your information"
             + (f" and your resume ({payload['resume_filename']})" if payload.get("resume_filename") else "")
             + ".\n\n"
             "Our recruiting team will review your profile and contact you if "
@@ -365,6 +377,7 @@ async def submit_enquiry(
     consent: bool = Form(False),
     website: str = Form("", max_length=300),
     resume: Optional[UploadFile] = File(None),
+    match_job_id: str = Form(""),
 ):
     import base64
     import re
@@ -453,5 +466,8 @@ async def submit_enquiry(
     notification = dict(values)
     if resume_bytes:
         notification["resume_content_base64"] = base64.b64encode(resume_bytes).decode("ascii")
-    background_tasks.add_task(deliver_notification, notification)
+    if not match_job_id.strip():
+        background_tasks.add_task(deliver_notification, notification)
+    else:
+        logger.info("Candidate profile %s is linked to job application flow; detailed application email will be sent after matching.", enquiry_id)
     return {"success": True, "enquiry_id": enquiry_id, "message": "Your profile has been received."}
