@@ -529,6 +529,11 @@ async def apply_to_job(
     name: str = Form(..., min_length=2, max_length=120),
     email: str = Form(..., min_length=5, max_length=254),
     phone: str = Form("", max_length=30),
+    whatsapp_number: str = Form("", max_length=30),
+    experience: str = Form("", max_length=80),
+    location: str = Form("", max_length=160),
+    skills: str = Form("", max_length=1000),
+    message: str = Form("", max_length=3000),
     consent: bool = Form(False),
     website: str = Form("", max_length=300),
     resume: UploadFile = File(...),
@@ -643,6 +648,10 @@ async def apply_to_job(
         "name": candidate_name,
         "email": email,
         "phone": phone.strip(),
+        "whatsapp_number": whatsapp_number.strip(),
+        "experience": experience.strip(),
+        "location": location.strip(),
+        "skills": skills.strip(),
         "resume_filename": filename,
         "resume_content_base64": base64.b64encode(data).decode("ascii"),
         "application_id": app_id,
@@ -651,7 +660,7 @@ async def apply_to_job(
         "matching_skills": ", ".join(x["skill"] for x in skill_rows if x.get("status") == "Matched"),
         "partially_matching_skills": ", ".join(x["skill"] for x in skill_rows if x.get("status") == "Partially matched"),
         "missing_skills": ", ".join(x["skill"] for x in skill_rows if x.get("status") == "Not identified"),
-        "message": "A new job application was submitted through the Tech Talent USA careers page.",
+        "message": message.strip() or "A new job application was submitted through the Tech Talent USA careers page.",
     }
     from main import deliver_notification
     background_tasks.add_task(deliver_notification, notification)
