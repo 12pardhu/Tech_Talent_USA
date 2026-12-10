@@ -524,7 +524,6 @@ def public_jobs():
 @router.post("/jobs/{job_id}/applications", status_code=201)
 async def apply_to_job(
     request: Request,
-    background_tasks: BackgroundTasks,
     job_id: int,
     name: str = Form(..., min_length=2, max_length=120),
     email: str = Form(..., min_length=5, max_length=254),
@@ -537,8 +536,11 @@ async def apply_to_job(
     consent: bool = Form(False),
     website: str = Form("", max_length=300),
     resume: UploadFile = File(...),
+    background_tasks: BackgroundTasks = None,
 ):
     """Accept a validated resume and atomically persist its application and private report token."""
+    if background_tasks is None:
+        background_tasks = BackgroundTasks()
     if website.strip():
         raise HTTPException(status_code=400, detail="Unable to process this submission.")
     if not consent:
