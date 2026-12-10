@@ -541,6 +541,13 @@ async def apply_to_job(
     """Accept a validated resume and atomically persist its application and private report token."""
     if background_tasks is None:
         background_tasks = BackgroundTasks()
+    # Direct unit-test/internal calls do not pass FastAPI Form defaults through
+    # dependency injection. Normalize those marker objects to empty strings.
+    whatsapp_number = whatsapp_number if isinstance(whatsapp_number, str) else ""
+    experience = experience if isinstance(experience, str) else ""
+    location = location if isinstance(location, str) else ""
+    skills = skills if isinstance(skills, str) else ""
+    message = message if isinstance(message, str) else ""
     if website.strip():
         raise HTTPException(status_code=400, detail="Unable to process this submission.")
     if not consent:
