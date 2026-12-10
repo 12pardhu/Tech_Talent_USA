@@ -75,7 +75,7 @@ def _find_phrase(text: str, phrase: str):
     # Node.js vs Node JS). Match the original text with flexible separators
     # while retaining word boundaries so short terms do not match substrings.
     parts = normalized.split()
-    escaped = r"[\\W_]+".join(re.escape(part) for part in parts)
+    escaped = r"[\W_]+".join(re.escape(part) for part in parts)
     return re.search(r"(?<![a-z0-9])" + escaped + r"(?![a-z0-9])", text)
 
 
