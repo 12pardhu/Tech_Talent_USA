@@ -71,7 +71,11 @@ def _find_phrase(text: str, phrase: str):
     normalized = " ".join(_terms(phrase))
     if not normalized:
         return None
-    escaped = re.escape(normalized).replace(r"\ ", r"\s+")
+    # Skill names often use punctuation interchangeably (CI/CD vs CI CD,
+    # Node.js vs Node JS). Match the original text with flexible separators
+    # while retaining word boundaries so short terms do not match substrings.
+    parts = normalized.split()
+    escaped = r"[\W_]+".join(re.escape(part) for part in parts)
     return re.search(r"(?<![a-z0-9])" + escaped + r"(?![a-z0-9])", text)
 
 

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile, Request
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/v1/recruitment", tags=["recruitment"])
@@ -531,8 +531,23 @@ async def apply_to_job(
     consent: bool = Form(False),
     website: str = Form("", max_length=300),
     resume: UploadFile = File(...),
+    whatsapp_number: str = Form("", max_length=30),
+    experience: str = Form("", max_length=80),
+    location: str = Form("", max_length=160),
+    skills: str = Form("", max_length=1000),
+    message: str = Form("", max_length=3000),
+    background_tasks: BackgroundTasks = None,
 ):
     """Accept a validated resume and atomically persist its application and private report token."""
+    if background_tasks is None:
+        background_tasks = BackgroundTasks()
+    # Direct unit-test/internal calls do not pass FastAPI Form defaults through
+    # dependency injection. Normalize those marker objects to empty strings.
+    whatsapp_number = whatsapp_number if isinstance(whatsapp_number, str) else ""
+    experience = experience if isinstance(experience, str) else ""
+    location = location if isinstance(location, str) else ""
+    skills = skills if isinstance(skills, str) else ""
+    message = message if isinstance(message, str) else ""
     if website.strip():
         raise HTTPException(status_code=400, detail="Unable to process this submission.")
     if not consent:
@@ -586,7 +601,7 @@ async def apply_to_job(
 
     with connect() as conn:
         job = conn.execute(
-            "SELECT id,skills FROM jobs WHERE id=? AND status='published'", (job_id,)
+            "SELECT id,title,skills FROM jobs WHERE id=? AND status='published'", (job_id,)
         ).fetchone()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -633,6 +648,32 @@ async def apply_to_job(
             "INSERT INTO candidate_report_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
             (report_digest, app_id, expires),
         )
+
+    # Notify the recruiter inbox only after the application and private report
+    # token are committed. Reuse the site's Resend delivery implementation.
+    import base64
+    skill_rows = match_result.get("skills", [])
+    notification = {
+        "name": candidate_name,
+        "email": email,
+        "phone": phone.strip(),
+        "whatsapp_number": whatsapp_number.strip(),
+        "experience": experience.strip(),
+        "location": location.strip(),
+        "skills": skills.strip(),
+        "resume_filename": filename,
+        "resume_content_base64": base64.b64encode(data).decode("ascii"),
+        "application_id": app_id,
+        "job_title": job["title"],
+        "match_score": match_result.get("score"),
+        "matching_skills": ", ".join(x["skill"] for x in skill_rows if x.get("status") == "Matched"),
+        "partially_matching_skills": ", ".join(x["skill"] for x in skill_rows if x.get("status") == "Partially matched"),
+        "missing_skills": ", ".join(x["skill"] for x in skill_rows if x.get("status") == "Not identified"),
+        "message": message.strip() or "A new job application was submitted through the Tech Talent USA careers page.",
+    }
+    from main import deliver_notification
+    background_tasks.add_task(deliver_notification, notification)
+
     return {
         "success": True, "application_id": app_id, "report_token": report_token,
         "report_expires_at": expires,
@@ -664,6 +705,76 @@ def recruiter_applications(user=Depends(require_recruiter)):
                WHERE j.created_by=? ORDER BY a.created_at DESC""", (user["id"],)
         ).fetchall()
     return [dict(r) for r in rows]
+
+def _candidate_profile_rows(profile_id: int | None = None, include_resume: bool = False):
+    """Read candidate registrations from the main website enquiries database."""
+    import main as website_main
+
+    columns = (
+        "id,contact AS name,email,phone,whatsapp_number,experience,location,skills,"
+        "message,resume_filename,created_at"
+    )
+    if include_resume:
+        columns += ",resume_data"
+    where = "company='Candidate profile'"
+    if profile_id is not None:
+        where += " AND id={placeholder}"
+    query = f"SELECT {columns} FROM enquiries WHERE {where} ORDER BY created_at DESC"
+    if profile_id is not None:
+        query += " LIMIT 1"
+
+    if website_main.POOL is not None:
+        with website_main.POOL.connection() as conn:
+            sql = query.replace("{placeholder}", "%s")
+            cursor = conn.execute(sql, (profile_id,)) if profile_id is not None else conn.execute(query)
+            names = [column.name for column in cursor.description]
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    import sqlite3
+    with sqlite3.connect(website_main.SQLITE_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        sql = query.replace("{placeholder}", "?")
+        rows = conn.execute(sql, (profile_id,)).fetchall() if profile_id is not None else conn.execute(query).fetchall()
+        return [dict(row) for row in rows]
+
+
+@router.get("/recruiter/profiles")
+def recruiter_candidate_profiles(user=Depends(require_recruiter)):
+    """List candidate profile submissions separately from job applications."""
+    profiles = _candidate_profile_rows()
+    safe_profiles = []
+    for profile in profiles:
+        profile.pop("resume_data", None)
+        profile["has_resume"] = bool(profile.get("resume_filename"))
+        safe_profiles.append(profile)
+    return safe_profiles
+
+
+@router.get("/recruiter/profiles/{profile_id}")
+def recruiter_candidate_profile_detail(profile_id: int, user=Depends(require_recruiter)):
+    profiles = _candidate_profile_rows(profile_id)
+    if not profiles:
+        raise HTTPException(status_code=404, detail="Candidate profile not found.")
+    profile = profiles[0]
+    profile["has_resume"] = bool(profile.get("resume_filename"))
+    return profile
+
+
+@router.get("/recruiter/profiles/{profile_id}/resume")
+def recruiter_candidate_profile_resume(profile_id: int, user=Depends(require_recruiter)):
+    profiles = _candidate_profile_rows(profile_id, include_resume=True)
+    if not profiles or not profiles[0].get("resume_data"):
+        raise HTTPException(status_code=404, detail="Candidate resume not found.")
+    profile = profiles[0]
+    from fastapi.responses import Response
+    filename = profile.get("resume_filename") or "candidate-resume"
+    media = "application/pdf" if filename.lower().endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return Response(
+        content=profile["resume_data"],
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "private, no-store"},
+    )
+
 
 @router.get("/recruiter/applications/{application_id}/resume")
 def recruiter_resume(application_id: int, user=Depends(require_recruiter)):

@@ -38,3 +38,25 @@ def test_jd_skill_suggestions_only_include_recognized_terms():
     from matching import suggest_jd_skills
     skills = suggest_jd_skills("Seeking Python, FastAPI, PostgreSQL and AWS experience.")
     assert skills == ["Python", "PostgreSQL", "AWS", "FastAPI"]
+
+
+
+def test_punctuation_variants_are_matched():
+    result = score_resume(
+        "Built CI/CD pipelines and deployed Node JS services.",
+        ["CI/CD", "Node.js", "Kubernetes"],
+    )
+    assert result["score"] == 67
+    assert [item["status"] for item in result["skills"]] == [
+        "Matched", "Matched", "Not identified"
+    ]
+
+
+def test_same_job_produces_candidate_specific_scores():
+    required = ["Python", "FastAPI", "PostgreSQL", "Kubernetes"]
+    strong = score_resume("Python FastAPI PostgreSQL Kubernetes", required)
+    partial = score_resume("Python FastAPI", required)
+    weak = score_resume("Java and Spring Boot", required)
+    assert strong["score"] == 100
+    assert partial["score"] == 50
+    assert weak["score"] == 0
