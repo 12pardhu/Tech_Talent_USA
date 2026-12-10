@@ -29,6 +29,8 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
     monkeypatch.setattr(recruitment, "TOKEN_PEPPER", "api-test-pepper-value-0123456789abcdef012345")
     monkeypatch.setattr(main, "SQLITE_PATH", str(tmp_path / "enquiries.sqlite3"))
     monkeypatch.setattr(main, "DATABASE_URL", None)
+    notifications = []
+    monkeypatch.setattr(main, "deliver_notification", lambda payload: notifications.append(payload))
     monkeypatch.setenv("RECRUITMENT_SETUP_KEY", "setup-test-key-value-0123456789")
     monkeypatch.setenv("RECRUITMENT_STAGING_MODE", "true")
 
@@ -118,6 +120,23 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         assert public_job["employment_type"] == "W2 Only"
         assert public_job["experience"] == "8–10 Years"
 
+        profile = client.post("/api/enquiries", data={
+            "name": "Website Candidate", "email": "profile@example.com",
+            "phone": "5550101", "skills": "Python, FastAPI",
+            "experience": "4 years", "location": "Texas", "consent": "true",
+        }, files={"resume": ("profile.docx", _resume_bytes(),
+                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+        assert profile.status_code == 201, profile.text
+        listed_profiles = client.get("/api/v1/recruitment/recruiter/profiles", headers=headers)
+        assert listed_profiles.status_code == 200
+        assert any(item["email"] == "profile@example.com" for item in listed_profiles.json())
+        profile_id = next(item["id"] for item in listed_profiles.json() if item["email"] == "profile@example.com")
+        profile_detail = client.get(f"/api/v1/recruitment/recruiter/profiles/{profile_id}", headers=headers)
+        assert profile_detail.status_code == 200
+        assert profile_detail.json()["skills"] == "Python, FastAPI"
+        profile_resume = client.get(f"/api/v1/recruitment/recruiter/profiles/{profile_id}/resume", headers=headers)
+        assert profile_resume.status_code == 200
+
         response = client.post(
             f"/api/v1/recruitment/jobs/{job_id}/applications",
             data={"name": "Synthetic Candidate", "email": "candidate@example.com", "phone": "5550100", "consent": "true"},
@@ -125,6 +144,11 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
                               "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
         )
         assert response.status_code == 201, response.text
+        assert any(item.get("application_id") for item in notifications)
+        application_notice = next(item for item in notifications if item.get("application_id"))
+        assert application_notice["job_title"] == "Senior Python API Engineer"
+        assert "Python" in application_notice["matching_skills"]
+        assert "Java" in application_notice["missing_skills"]
         report_token = response.json()["report_token"]
         report = client.get("/api/v1/recruitment/candidate-report/" + report_token)
         assert report.status_code == 200
