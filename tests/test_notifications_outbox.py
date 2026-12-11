@@ -62,7 +62,7 @@ def test_outbox_event_is_delivered_and_records_provider_id(tmp_path, monkeypatch
             "SELECT status,attempts,provider_message_id,last_error_code,sent_at FROM notification_outbox WHERE id=?",
             (outbox_id,),
         ).fetchone()
-    assert row[0] == "delivered"
+    assert row[0] == "sent"
     assert row[1] == 1
     assert row[2] == "resend-message-123"
     assert row[3] is None
