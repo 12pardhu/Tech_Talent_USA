@@ -192,10 +192,8 @@ def init_recruitment_store():
             for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
                 conn.execute(f"ALTER TABLE job_versions ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
-            existing_details = {row[1] for row in conn.execute("PRAGMA table_info(candidate_details)").fetchall()}
-        if "consent_at" not in existing_details:
-            conn.execute("ALTER TABLE candidate_details ADD COLUMN consent_at TEXT NOT NULL DEFAULT ''")
-        for table in ("jobs", "job_versions"):
+            conn.execute("ALTER TABLE candidate_details ADD COLUMN IF NOT EXISTS consent_at TEXT NOT NULL DEFAULT ''")
+            for table in ("jobs", "job_versions"):
                 conn.execute(f"UPDATE {table} SET work_arrangement='Onsite / Hybrid (as per client requirement)' WHERE work_arrangement=''")
                 conn.execute(f"UPDATE {table} SET employment_type='W2 Only' WHERE employment_type=''")
                 conn.execute(f"UPDATE {table} SET work_authorization='Must be eligible to work on W2' WHERE work_authorization=''")
