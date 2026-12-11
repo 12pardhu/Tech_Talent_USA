@@ -77,12 +77,14 @@ def test_application_ack_worker_sends_and_marks_outbox_sent(tmp_path, monkeypatc
         ).fetchone()[0]
 
     sent = []
-    monkeypatch.setattr(notifications, "_send_resend_email",
-                        lambda body, key: (sent.append((body, key)) or True, "provider-123", None))
+    sender = lambda body, key: (sent.append((body, key)) is None, "provider-123", None)
+    monkeypatch.setattr(notifications, "_send_resend_email", sender)
+    monkeypatch.setattr(notifications, "_send_resend_email", sender)
+    monkeypatch.setattr(__import__("recruitment_notifications"), "_send_resend_email", sender)
     assert notifications.process_application_notification(outbox_id) is True
     assert len(sent) == 1
     assert sent[0][0]["to"] == ["candidate@example.com"]
-    assert sent[1-1][1] == f"ttusa-application-outbox-{outbox_id}"
+    assert sent[0][1] == f"ttusa-application-outbox-{outbox_id}"
     with recruitment.connect() as conn:
         state = conn.execute(
             "SELECT status,provider_message_id FROM recruitment_notification_outbox WHERE id=?",
