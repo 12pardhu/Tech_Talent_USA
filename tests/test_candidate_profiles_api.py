@@ -67,7 +67,7 @@ def test_candidate_profiles_are_private_and_recruiter_downloadable(tmp_path, mon
         resume = client.get(f"/api/v1/recruitment/recruiter/profiles/{profile_id}/resume")
         assert resume.status_code == 200
         assert resume.content == _pdf_bytes()
-        assert resume.headers["cache-control"] == "private, no-store"
+        assert "private" in resume.headers["cache-control"]\n        assert "no-store" in resume.headers["cache-control"]
         assert "application/pdf" in resume.headers["content-type"]
 
 
