@@ -949,7 +949,7 @@ def export_recruiter_applications(job_id: Optional[int] = None, user=Depends(req
 
 @router.get("/recruiter/applications/export.xlsx")
 def export_recruiter_applications_xlsx(job_id: Optional[int] = None, user=Depends(require_recruiter)):
-    """Build a recruiter-owned Excel workbook, optionally scoped to one job requirement."""
+    """Build an Excel workbook with applications, job criteria and submitted follow-up details."""
     import io
     import json
     from openpyxl import Workbook
@@ -980,6 +980,18 @@ def export_recruiter_applications_xlsx(job_id: Optional[int] = None, user=Depend
                ORDER BY j.title,a.created_at DESC""",
             (user["id"], job_id, job_id),
         ).fetchall()
+        details = conn.execute(
+            """SELECT d.application_id,d.candidate_name,d.contact,d.whatsapp_number,d.email,
+                      d.technology,d.linkedin,d.dob,d.current_location,d.current_visa,
+                      d.us_entry_date,d.entry_visa,d.updated_resume_name,d.submitted_at,
+                      j.id AS job_id,j.title AS job_title
+               FROM candidate_details d
+               JOIN applications a ON a.id=d.application_id
+               JOIN jobs j ON j.id=a.job_id
+               WHERE j.created_by=? AND (? IS NULL OR j.id=?)
+               ORDER BY j.title,d.submitted_at DESC""",
+            (user["id"], job_id, job_id),
+        ).fetchall()
 
     wb = Workbook()
     ws = wb.active
@@ -996,16 +1008,19 @@ def export_recruiter_applications_xlsx(job_id: Optional[int] = None, user=Depend
                   row["employment_type"],row["work_authorization"],row["experience"],row["skills"]]
         ws.append([("'" + str(v)) if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@"))
                    else (str(v) if v is not None else "") for v in values])
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = ws.dimensions
-    for cell in ws[1]:
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="17365D")
-        cell.alignment = Alignment(wrap_text=True, vertical="center")
-    ws.row_dimensions[1].height = 32
-    for col in ws.columns:
-        letter = col[0].column_letter
-        ws.column_dimensions[letter].width = min(max(max(len(str(c.value or "")) for c in col)+2,14),36)
+
+    follow = wb.create_sheet("Candidate Details")
+    follow.append(["Application ID","Candidate Name","Contact","WhatsApp Number","Email",
+                   "Technology","LinkedIn","DOB","Current Location","Current Visa",
+                   "US Entry Date","Entry Visa","Updated Resume File","Details Submitted At (UTC)",
+                   "Job ID","Job Title"])
+    for row in details:
+        values = [row["application_id"],row["candidate_name"],row["contact"],row["whatsapp_number"],
+                  row["email"],row["technology"],row["linkedin"],row["dob"],row["current_location"],
+                  row["current_visa"],row["us_entry_date"],row["entry_visa"],row["updated_resume_name"],
+                  row["submitted_at"],row["job_id"],row["job_title"]]
+        follow.append([("'" + str(v)) if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@"))
+                       else (str(v) if v is not None else "") for v in values])
 
     req = wb.create_sheet("Job Requirements")
     req.append(["Job ID","Job Title","Location","Work Arrangement","Employment Type",
@@ -1014,15 +1029,18 @@ def export_recruiter_applications_xlsx(job_id: Optional[int] = None, user=Depend
         req.append([job["id"],job["title"],job["location"],job["work_arrangement"],
                     job["employment_type"],job["work_authorization"],job["experience"],
                     ", ".join(json.loads(job["skills"] or "[]")),job["status"],job["description"]])
-    for cell in req[1]:
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="17365D")
-        cell.alignment = Alignment(wrap_text=True, vertical="center")
-    req.freeze_panes = "A2"
-    req.auto_filter.ref = req.dimensions
-    for col in req.columns:
-        letter = col[0].column_letter
-        req.column_dimensions[letter].width = min(max(max(len(str(c.value or "")) for c in col)+2,16),48)
+
+    for sheet in (ws, follow, req):
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="17365D")
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        sheet.row_dimensions[1].height = 32
+        for col in sheet.columns:
+            letter = col[0].column_letter
+            sheet.column_dimensions[letter].width = min(max(max(len(str(c.value or "")) for c in col)+2,14),42)
     for row in req.iter_rows(min_row=2):
         row[-1].alignment = Alignment(wrap_text=True, vertical="top")
 
