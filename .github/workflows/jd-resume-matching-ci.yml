@@ -44,3 +44,38 @@ jobs:
           RECRUITMENT_DATABASE_PATH: /tmp/recruitment-ci.sqlite3
           RECRUITMENT_SETUP_KEY: ci-only-setup-key-0123456789abcdef
           TEST_RECRUITMENT_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/recruitment_test
+  browser-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_PATH: ${{ runner.temp }}/ttusa-enquiries.sqlite3
+      RECRUITMENT_DATABASE_PATH: ${{ runner.temp }}/ttusa-recruitment.sqlite3
+      RECRUITMENT_TOKEN_PEPPER: synthetic-e2e-token-pepper-0123456789abcdef
+      RECRUITMENT_SETUP_KEY: synthetic-e2e-setup-key-0123456789
+      RATE_LIMIT_PEPPER: synthetic-e2e-rate-limit-pepper-0123456789
+      PUBLIC_BASE_URL: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Install browser test dependencies
+        run: pip install -r requirements-e2e.txt
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Start application
+        run: |
+          python -m uvicorn main:app --host 127.0.0.1 --port 8000 > ${{ runner.temp }}/ttusa-app.log 2>&1 &
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          cat ${{ runner.temp }}/ttusa-app.log
+          exit 1
+      - name: Run browser tests
+        run: pytest -q tests/e2e
