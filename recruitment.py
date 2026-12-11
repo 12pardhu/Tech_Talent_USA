@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Request
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/v1/recruitment", tags=["recruitment"])
@@ -271,9 +271,6 @@ def _validate_cookie_request_origin(request: Request):
     """Reject cross-site state-changing requests authenticated by the recruiter cookie."""
     if request.method.upper() in {"GET", "HEAD", "OPTIONS"}:
         return
-    authorization = request.headers.get("authorization", "")
-    if authorization.lower().startswith("bearer "):
-        return
     if not request.cookies.get("ttusa_recruiter_session"):
         return
 
@@ -346,12 +343,11 @@ def record_audit_event(recruiter_id: Optional[int], action: str, target_type: st
         )
 
 
-def require_recruiter(request: Request, authorization: Optional[str] = Header(default=None)):
+def require_recruiter(request: Request):
     _validate_cookie_request_origin(request)
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization[7:].strip()
-    else:
-        token = request.cookies.get("ttusa_recruiter_session", "")
+    token = request.cookies.get("ttusa_recruiter_session", "")
+    if not token.startswith("ttusa_"):
+        raise HTTPException(status_code=401, detail="Session is invalid or expired.")
     with connect() as conn:
         row = conn.execute(
             """SELECT r.id, r.email, r.role FROM recruiter_sessions s
@@ -466,7 +462,7 @@ async def recruiter_login(request: Request):
         if not row or not verify_secret(payload.password, row["password_hash"]):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
         conn.execute("DELETE FROM request_rate_limits WHERE bucket_key=? AND action=?", (rate_limit_bucket_key("recruiter-login", ip), "recruiter-login"))
-        token = secrets.token_urlsafe(40)
+        token = "ttusa_" + secrets.token_urlsafe(40)
         expires = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
         conn.execute("INSERT INTO recruiter_sessions(token_hash,recruiter_id,expires_at) VALUES(?,?,?)",
                      (token_digest(token), row["id"], expires))
@@ -487,8 +483,8 @@ async def recruiter_login(request: Request):
     return response
 
 @router.post("/logout")
-def recruiter_logout(request: Request, user=Depends(require_recruiter), authorization: Optional[str] = Header(default=None)):
-    token = authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else request.cookies.get("ttusa_recruiter_session", "")
+def recruiter_logout(request: Request, user=Depends(require_recruiter)):
+    token = request.cookies.get("ttusa_recruiter_session", "")
     with connect() as conn:
         conn.execute("DELETE FROM recruiter_sessions WHERE token_hash=?", (token_digest(token),))
     from fastapi.responses import JSONResponse
