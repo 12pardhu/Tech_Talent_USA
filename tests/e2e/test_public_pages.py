@@ -82,7 +82,7 @@ def test_sensitive_candidate_pages_are_marked_noindex(page):
 @pytest.mark.parametrize("width,height", [(390, 844), (768, 1024), (1440, 900)])
 def test_homepage_has_no_horizontal_overflow(page, width, height):
     page.set_viewport_size({"width": width, "height": height})
-    page.goto(BASE_URL + "/", wait_until="networkidle")
+    page.goto(BASE_URL + "/", wait_until="domcontentloaded")
     dimensions = page.evaluate(
         "() => ({viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth})"
     )
