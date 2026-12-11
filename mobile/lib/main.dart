@@ -180,7 +180,7 @@ class _AppShellState extends State<AppShell> {
           ]
         : <Widget>[
             const CandidateJobsPage(),
-            const CandidateInfoPage(),
+            const CandidateProfilePage(),
             RecruiterLoginPage(onLogin: _onLogin),
           ];
     final labels = recruiterMode
@@ -447,6 +447,104 @@ class CandidateInfoPage extends StatelessWidget {
       SizedBox(height: 8),
       Text('For the first release, use the existing secure profile submission page on the website. Native profile registration will be connected to the same intake API after its request contract is finalized.'),
     ]))),
+  );
+}
+
+
+class CandidateProfilePage extends StatefulWidget {
+  const CandidateProfilePage({super.key});
+  @override
+  State<CandidateProfilePage> createState() => _CandidateProfilePageState();
+}
+
+class _CandidateProfilePageState extends State<CandidateProfilePage> {
+  final form = GlobalKey<FormState>();
+  final name = TextEditingController();
+  final email = TextEditingController();
+  final phone = TextEditingController();
+  final whatsapp = TextEditingController();
+  final experience = TextEditingController();
+  final location = TextEditingController();
+  final skills = TextEditingController();
+  final message = TextEditingController();
+  PlatformFile? resume;
+  bool consent = false;
+  bool busy = false;
+  String feedback = '';
+
+  Future<void> chooseResume() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom, allowedExtensions: ['pdf', 'docx'], withData: true,
+    );
+    if (result != null && mounted) setState(() => resume = result.files.single);
+  }
+
+  Future<void> submit() async {
+    if (!form.currentState!.validate() || !consent) {
+      setState(() => feedback = 'Please complete the required fields and confirm the privacy consent.');
+      return;
+    }
+    setState(() { busy = true; feedback = ''; });
+    try {
+      final request = http.MultipartRequest('POST', Uri.parse('$apiBase/api/enquiries'));
+      request.fields.addAll({
+        'name': name.text.trim(), 'email': email.text.trim(),
+        'phone': phone.text.trim(), 'whatsapp_number': whatsapp.text.trim(),
+        'experience': experience.text.trim(), 'location': location.text.trim(),
+        'skills': skills.text.trim(), 'message': message.text.trim(),
+        'consent': 'true',
+      });
+      if (resume != null) {
+        request.files.add(resume!.path != null
+          ? await http.MultipartFile.fromPath('resume', resume!.path!)
+          : http.MultipartFile.fromBytes('resume', resume!.bytes!, filename: resume!.name));
+      }
+      final response = await request.send();
+      Api._decode(await http.Response.fromStream(response));
+      if (mounted) setState(() => feedback = 'Profile submitted successfully. Thank you!');
+    } catch (e) {
+      if (mounted) setState(() => feedback = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    name.dispose(); email.dispose(); phone.dispose(); whatsapp.dispose();
+    experience.dispose(); location.dispose(); skills.dispose(); message.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => PageFrame(
+    title: 'Submit your profile',
+    subtitle: 'Share your experience and career interests with the Tech Talent USA recruiting team.',
+    child: Card(child: Padding(padding: const EdgeInsets.all(20), child: Form(
+      key: form,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        TextFormField(controller: name, decoration: const InputDecoration(labelText: 'Full name *'), validator: (v) => (v == null || v.trim().length < 2) ? 'Enter your full name' : null),
+        const SizedBox(height: 12),
+        TextFormField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email *'), validator: (v) => (v == null || !v.contains('@')) ? 'Enter a valid email' : null),
+        const SizedBox(height: 12),
+        TextFormField(controller: phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone *'), validator: (v) => (v == null || v.trim().length < 7) ? 'Enter a valid phone number' : null),
+        const SizedBox(height: 12),
+        TextFormField(controller: whatsapp, decoration: const InputDecoration(labelText: 'WhatsApp number')),
+        const SizedBox(height: 12),
+        TextFormField(controller: experience, decoration: const InputDecoration(labelText: 'Experience (e.g. 4 years)')),
+        const SizedBox(height: 12),
+        TextFormField(controller: location, decoration: const InputDecoration(labelText: 'Current location')),
+        const SizedBox(height: 12),
+        TextFormField(controller: skills, minLines: 2, maxLines: 4, decoration: const InputDecoration(labelText: 'Skills *'), validator: (v) => (v == null || v.trim().length < 2) ? 'Add your skills' : null),
+        const SizedBox(height: 12),
+        TextFormField(controller: message, minLines: 2, maxLines: 4, decoration: const InputDecoration(labelText: 'Career goals / additional information')),
+        const SizedBox(height: 14),
+        OutlinedButton.icon(onPressed: chooseResume, icon: const Icon(Icons.upload_file), label: Text(resume?.name ?? 'Attach resume (optional PDF/DOCX)')),
+        CheckboxListTile(value: consent, onChanged: (v) => setState(() => consent = v ?? false), contentPadding: EdgeInsets.zero, title: const Text('I consent to Tech Talent USA processing my profile information.')),
+        if (feedback.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(feedback, style: const TextStyle(color: muted))),
+        SizedBox(width: double.infinity, child: FilledButton(onPressed: busy ? null : submit, child: busy ? const CircularProgressIndicator() : const Text('Submit profile'))),
+      ]),
+    ))),
   );
 }
 
