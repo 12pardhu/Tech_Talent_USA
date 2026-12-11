@@ -25,6 +25,19 @@ This tracker distinguishes code present on the delivery branch from features tha
 - [ ] Staging deployment and regression test.
 - [ ] Production deployment and post-deploy verification.
 
+## Staffing request delivery batch
+
+- [x] Public employer request form with company/contact details, role, skills, location, position count, work arrangement and employment type.
+- [x] Optional PDF/DOCX job description upload with extension, size and file-signature checks.
+- [x] Durable internal staffing-request alert and client acknowledgement notification events.
+- [x] Recruiter-only Staffing Requests inbox with detail view and protected JD download.
+- [x] Recruiter status tracking (new, reviewing, in progress, filled, closed) and private internal notes.
+- [x] Audit events for recruiter access, JD downloads and status changes.
+- [x] Privacy notice updated to cover employer and job-description data.
+- [ ] CI green on the final staffing-request branch head.
+- [ ] Staging deployment and synthetic request workflow verification.
+- [ ] Production deployment and post-deploy verification.
+
 ## Existing product capabilities to regression-test
 
 - Public candidate profile submission with optional PDF/DOCX resume.
