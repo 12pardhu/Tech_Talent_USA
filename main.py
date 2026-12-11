@@ -397,7 +397,7 @@ def sitemap_xml():
     """Expose only public, indexable website pages to search crawlers."""
     public_paths = (
         "/", "/about", "/services", "/how-we-work", "/present-future",
-        "/job-requirements", "/contact", "/careers", "/apply", "/privacy",
+        "/job-requirements", "/contact", "/staffing-request", "/careers", "/apply", "/privacy",
     )
     urls = "".join(
         f"<url><loc>https://techtalentusa.com{path}</loc></url>"
