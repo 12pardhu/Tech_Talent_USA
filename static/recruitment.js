@@ -1,5 +1,6 @@
 (()=>{const API="/api/v1/recruitment",q=new URLSearchParams(location.search),$=s=>document.querySelector(s),token=()=>sessionStorage.getItem("ttusa_recruiter_token")||"",auth=()=>token()?{"Authorization":"Bearer "+token()}:{};async function req(path,opts={}){const r=await fetch(API+path,{...opts,headers:{...(opts.headers||{}),...(opts.auth?auth():{})}});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.detail||"Request failed ("+r.status+")");return d}function msg(el,text,ok=false){if(el){el.textContent=text;el.className="message"+(ok?" success":"")}}function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
-function formatJD(value){return esc(value).replace(/\r\n?/g,"\n").replace(/\n/g,"<br>")}\nfunction detectExperience(text){
+function formatJD(value){return esc(value).replace(/\r\n?/g,"\n").replace(/\n/g,"<br>")}
+function detectExperience(text){
  const source=String(text||"").replace(/[–—]/g,"-");
  const range=source.match(/(?:minimum|min\.?|at least )?\b(\d{1,2})\s*(?:-|to)\s*(\d{1,2})\s*(?:years?|yrs?)\b/i);
  if(range)return range[1]+"–"+range[2]+" Years";
