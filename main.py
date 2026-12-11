@@ -230,6 +230,32 @@ def home():
 def home_health_probe():
     return Response(status_code=200)
 
+@app.get("/robots.txt", include_in_schema=False)
+def robots_txt():
+    """Publish crawler guidance while keeping recruiter and candidate data private."""
+    content = "User-agent: *\\nAllow: /\\nDisallow: /api/\\nDisallow: /recruiterworkspace\\nDisallow: /recruiter\\nDisallow: /application\\nDisallow: /candidate-details\\nDisallow: /candidate-report\\nDisallow: /resume-intelligence\\nSitemap: https://techtalentusa.com/sitemap.xml\\n"
+    return Response(content=content, media_type="text/plain; charset=utf-8")
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+def sitemap_xml():
+    """Expose only public, indexable website pages to search crawlers."""
+    public_paths = (
+        "/", "/about", "/services", "/how-we-work", "/present-future",
+        "/job-requirements", "/contact", "/careers", "/apply", "/privacy",
+    )
+    urls = "".join(
+        f"<url><loc>https://techtalentusa.com{path}</loc></url>"
+        for path in public_paths
+    )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"{urls}</urlset>"
+    )
+    return Response(content=xml, media_type="application/xml; charset=utf-8")
+
+
 @app.get("/health")
 def health():
     return {
