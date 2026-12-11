@@ -1,4 +1,9 @@
 // Tech Talent USA — Phase 1 accessible interactions and candidate form UX.
+// Handle failed partner-logo images without inline event handlers.
+document.addEventListener("error",event=>{
+ const image=event.target;
+ if(image instanceof HTMLImageElement&&image.hasAttribute("data-hide-on-error"))image.style.display="none";
+},true);
 const cleanUrl=new URL(window.location.href);let removedTrackingParams=false;
 for(const key of [...cleanUrl.searchParams.keys()])if(/^utm_/i.test(key)||["gclid","fbclid","msclkid"].includes(key.toLowerCase())){cleanUrl.searchParams.delete(key);removedTrackingParams=true;}
 if(removedTrackingParams)window.history.replaceState({},document.title,cleanUrl.pathname+(cleanUrl.search?cleanUrl.search:"")+cleanUrl.hash);
