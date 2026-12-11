@@ -811,7 +811,7 @@ async def apply_to_job(
             "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
             (None, "application.submitted", "application", app_id, timestamp),
         )
-    email_sent = send_application_followup_email(candidate_name, email, job["title"], followup_token)
+    email_sent = send_application_followup_email(candidate_name, email, job["title"], followup_token, idempotency_key=f"ttusa-application-{app_id}-ack")
     return {
         "success": True, "application_id": app_id, "report_token": report_token,
         "followup_email_sent": email_sent,
@@ -820,7 +820,7 @@ async def apply_to_job(
     }
 
 
-def send_application_followup_email(candidate_name: str, candidate_email: str, job_title: str, token: str) -> bool:
+def send_application_followup_email(candidate_name: str, candidate_email: str, job_title: str, token: str, idempotency_key: Optional[str] = None) -> bool:
     """Send a role-specific acknowledgement with a secure candidate-details link."""
     import html, json
     from urllib.request import Request as UrlRequest, urlopen
@@ -857,13 +857,25 @@ def send_application_followup_email(candidate_name: str, candidate_email: str, j
     }
     try:
         request = UrlRequest("https://api.resend.com/emails", data=json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "Idempotency-Key": idempotency_key or "ttusa-application-ack"}, method="POST")
         with urlopen(request, timeout=20) as response:
             result = json.loads(response.read().decode())
             logger.info("Application acknowledgement accepted by Resend; message_id=%s", result.get("id"))
         return True
-    except (HTTPError, URLError, TimeoutError, OSError):
-        logger.exception("Application acknowledgement email failed")
+    except HTTPError as exc:
+        try:
+            provider_error = json.loads(exc.read().decode("utf-8", errors="replace"))
+        except Exception:
+            provider_error = {}
+        error_name = str(provider_error.get("name") or "http_error")[:80]
+        error_message = str(provider_error.get("message") or "Provider rejected the request")[:240]
+        logger.error(
+            "Application acknowledgement rejected by Resend: status=%s type=%s message=%s",
+            exc.code, error_name, error_message,
+        )
+        return False
+    except (URLError, TimeoutError, OSError):
+        logger.exception("Application acknowledgement email transport failed")
         return False
 
 @router.get("/candidate-followup/{token}")
