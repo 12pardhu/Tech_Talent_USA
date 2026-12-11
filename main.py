@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from recruitment import init_recruitment_store, router as recruitment_router
+from notifications import process_outbox_event
 
 ROOT = Path(__file__).parent
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -45,6 +46,22 @@ CREATE TABLE IF NOT EXISTS enquiry_retention_runs (
     records_deleted INTEGER NOT NULL,
     mode VARCHAR(16) NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    id BIGSERIAL PRIMARY KEY,
+    enquiry_id BIGINT NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
+    event_type VARCHAR(32) NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    locked_at TIMESTAMPTZ,
+    last_error_code VARCHAR(80),
+    provider_message_id VARCHAR(120),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at TIMESTAMPTZ,
+    UNIQUE(enquiry_id,event_type)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_outbox_due
+    ON notification_outbox(status,next_attempt_at);
 CREATE TABLE IF NOT EXISTS request_rate_limits (
     bucket_key TEXT NOT NULL,
     action TEXT NOT NULL,
@@ -86,6 +103,21 @@ def init_sqlite():
             records_deleted INTEGER NOT NULL,
             mode TEXT NOT NULL
         )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS notification_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enquiry_id INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            locked_at TEXT,
+            last_error_code TEXT,
+            provider_message_id TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            sent_at TEXT,
+            UNIQUE(enquiry_id,event_type)
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_notification_outbox_due ON notification_outbox(status,next_attempt_at)")
         conn.execute("""CREATE TABLE IF NOT EXISTS request_rate_limits (
             bucket_key TEXT NOT NULL,
             action TEXT NOT NULL,
@@ -547,6 +579,8 @@ async def submit_enquiry(
         "consent": consent,
     }
 
+    outbox_ids = []
+    event_types = ["admin_profile", "candidate_ack"]
     if POOL is not None:
         with POOL.connection() as conn:
             row = conn.execute(
@@ -561,8 +595,15 @@ async def submit_enquiry(
                     resume_filename, resume_content_type, resume_bytes, consent,
                 ),
             ).fetchone()
-            conn.commit()
             enquiry_id = row[0]
+            for event_type in event_types:
+                queued = conn.execute(
+                    """INSERT INTO notification_outbox(enquiry_id,event_type)
+                       VALUES(%s,%s) RETURNING id""",
+                    (enquiry_id, event_type),
+                ).fetchone()
+                outbox_ids.append(queued[0])
+            conn.commit()
     else:
         with sqlite3.connect(SQLITE_PATH) as conn:
             cur = conn.execute(
@@ -578,9 +619,13 @@ async def submit_enquiry(
                 ),
             )
             enquiry_id = cur.lastrowid
+            for event_type in event_types:
+                queued = conn.execute(
+                    "INSERT INTO notification_outbox(enquiry_id,event_type) VALUES(?,?)",
+                    (enquiry_id, event_type),
+                )
+                outbox_ids.append(queued.lastrowid)
 
-    notification = dict(values)
-    if resume_bytes:
-        notification["resume_content_base64"] = base64.b64encode(resume_bytes).decode("ascii")
-    background_tasks.add_task(deliver_notification, notification)
+    for outbox_id in outbox_ids:
+        background_tasks.add_task(process_outbox_event, outbox_id)
     return {"success": True, "enquiry_id": enquiry_id, "message": "Your profile has been received."}
