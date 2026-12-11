@@ -1530,6 +1530,7 @@ def _website_candidate_profiles(profile_id: int | None = None, include_resume: b
 @router.get("/recruiter/profiles")
 def recruiter_candidate_profiles(user=Depends(require_recruiter)):
     profiles = _website_candidate_profiles()
+    record_audit_event(user["id"], "candidate_profile.list", "candidate_profile")
     safe_profiles = []
     for profile in profiles:
         profile["has_resume"] = bool(profile.get("resume_filename"))
@@ -1543,6 +1544,7 @@ def recruiter_candidate_profile_detail(profile_id: int, user=Depends(require_rec
     if not profiles:
         raise HTTPException(status_code=404, detail="Candidate profile not found.")
     profile = profiles[0]
+    record_audit_event(user["id"], "candidate_profile.view", "candidate_profile", profile_id)
     profile["has_resume"] = bool(profile.get("resume_filename"))
     return profile
 
@@ -1555,8 +1557,9 @@ def recruiter_candidate_profile_resume(profile_id: int, user=Depends(require_rec
     if not profiles or not profiles[0].get("resume_data"):
         raise HTTPException(status_code=404, detail="Candidate resume not found.")
     profile = profiles[0]
-    filename = Path(profile.get("resume_filename") or "candidate-resume").name
-    filename = filename.replace('"', "").replace("\\r", "").replace("\\n", "")
+    record_audit_event(user["id"], "candidate_profile.resume_download", "candidate_profile", profile_id)
+    filename = Path(str(profile.get("resume_filename") or "candidate-resume").replace("\\\\", "/")).name
+    filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename).strip(" .")[:180] or "candidate-resume"
     media_type = (
         "application/pdf" if filename.lower().endswith(".pdf")
         else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
