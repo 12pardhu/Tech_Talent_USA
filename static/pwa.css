@@ -1,0 +1,20 @@
+.ttusa-install-app {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 10000;
+  border: 0;
+  border-radius: 999px;
+  padding: 12px 18px;
+  background: #102746;
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(16, 39, 70, .22);
+  font: 600 14px/1.2 "DM Sans", sans-serif;
+  cursor: pointer;
+}
+.ttusa-install-app:hover { background: #1a3b63; }
+.ttusa-install-app:focus-visible { outline: 3px solid #75b8e8; outline-offset: 3px; }
+.ttusa-install-app[hidden] { display: none; }
+@media (max-width: 640px) {
+  .ttusa-install-app { right: 14px; bottom: 14px; padding: 11px 15px; }
+}

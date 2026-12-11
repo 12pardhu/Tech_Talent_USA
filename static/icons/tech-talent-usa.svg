@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#102746"/>
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#79b8e8" stroke-width="8" opacity=".65"/>
+  <path d="M142 150h228v58h-82v190h-64V208h-82z" fill="#fff"/>
+  <path d="M315 314h72v84h-72z" fill="#79b8e8"/>
+  <text x="256" y="452" text-anchor="middle" font-family="Arial,sans-serif" font-size="34" font-weight="700" letter-spacing="6" fill="#fff">USA</text>
+</svg>

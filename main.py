@@ -119,6 +119,27 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     response.headers["X-Frame-Options"] = "DENY"
     return response
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def pwa_manifest():
+    """Serve the installable Tech Talent USA app manifest from the site root."""
+    return Response(
+        (ROOT / "static" / "manifest.webmanifest").read_text(encoding="utf-8"),
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+@app.get("/service-worker.js", include_in_schema=False)
+def pwa_service_worker():
+    """Serve the service worker at root scope so every app route can use it."""
+    return Response(
+        (ROOT / "static" / "service-worker.js").read_text(encoding="utf-8"),
+        media_type="application/javascript",
+        headers={
+            "Service-Worker-Allowed": "/",
+            "Cache-Control": "no-cache",
+        },
+    )
+
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 @app.get("/about", response_class=HTMLResponse)
