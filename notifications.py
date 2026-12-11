@@ -189,7 +189,7 @@ def process_outbox_event(outbox_id: int) -> bool:
 
     finished = datetime.now(timezone.utc)
     if sent:
-        status = "delivered"
+        status = "sent"
         next_attempt = finished.isoformat()
     elif attempts >= MAX_ATTEMPTS:
         status = "failed"
@@ -211,7 +211,7 @@ def process_outbox_event(outbox_id: int) -> bool:
              finished.isoformat() if sent else None, outbox_id),
         )
     if sent:
-        logger.info("Notification outbox event delivered; outbox_id=%s provider_message_id=%s", outbox_id, provider_id)
+        logger.info("Notification outbox event accepted by provider; outbox_id=%s provider_message_id=%s", outbox_id, provider_id)
     else:
         logger.warning("Notification outbox event not delivered; outbox_id=%s status=%s error=%s", outbox_id, status, error_code)
     return sent
