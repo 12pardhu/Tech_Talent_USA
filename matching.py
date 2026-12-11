@@ -14,7 +14,7 @@ MAX_TEXT_CHARS = 200_000
 def extract_resume_text(filename: str, data: bytes) -> str:
     suffix = Path(filename).suffix.lower()
     if suffix == ".pdf":
-        import fitz
+        import pymupdf as fitz
         with fitz.open(stream=data, filetype="pdf") as doc:
             text = "\n".join(page.get_text("text") for page in doc)
     elif suffix == ".docx":
