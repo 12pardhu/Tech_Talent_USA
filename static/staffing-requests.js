@@ -27,6 +27,7 @@
     <p class="hint">${escapeHtml(item.contact)} · ${escapeHtml(item.email)} · ${escapeHtml(item.phone)}</p></div>
     <strong>${new Date(item.created_at).toLocaleString()}</strong></div>
     <p>${escapeHtml(item.location)} · ${escapeHtml(item.positions)} position(s) · ${escapeHtml(item.work_arrangement)} · ${escapeHtml(item.employment_type)}</p>
+    <p><strong>Status:</strong> ${escapeHtml(item.staffing_status||"new")}</p>
     <p><strong>Skills:</strong> ${escapeHtml(item.skills)}</p>
     <p class="hint">${item.has_jd?"Job description attached":"No JD attached"}</p>
     <button type="button" data-staffing-request-id="${item.id}">View request</button>
