@@ -22,6 +22,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Request
 from pydantic import BaseModel, Field
+from email_validation import is_valid_email_address
 
 router = APIRouter(prefix="/api/v1/recruitment", tags=["recruitment"])
 DB_PATH = os.getenv("RECRUITMENT_DATABASE_PATH", str(Path(__file__).resolve().parent / "recruitment_dev.sqlite3"))
