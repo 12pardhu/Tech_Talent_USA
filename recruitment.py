@@ -22,6 +22,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Request
 from pydantic import BaseModel, Field
+from email_validation import is_valid_email_address
 
 router = APIRouter(prefix="/api/v1/recruitment", tags=["recruitment"])
 DB_PATH = os.getenv("RECRUITMENT_DATABASE_PATH", str(Path(__file__).resolve().parent / "recruitment_dev.sqlite3"))
@@ -61,6 +62,22 @@ CREATE TABLE IF NOT EXISTS applications (
 );
 CREATE INDEX IF NOT EXISTS idx_recruitment_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_recruitment_applications_job ON applications(job_id, created_at);
+CREATE TABLE IF NOT EXISTS recruitment_notification_outbox (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+ event_type TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending',
+ attempts INTEGER NOT NULL DEFAULT 0,
+ next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ locked_at TEXT,
+ last_error_code TEXT,
+ provider_message_id TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ sent_at TEXT,
+ UNIQUE(application_id,event_type)
+);
+CREATE INDEX IF NOT EXISTS idx_recruitment_notification_due
+ ON recruitment_notification_outbox(status,next_attempt_at);
 CREATE TABLE IF NOT EXISTS candidate_report_tokens (
  token_hash TEXT PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
  expires_at TEXT NOT NULL, revoked_at TEXT
@@ -711,7 +728,7 @@ async def apply_to_job(
     if not consent:
         raise HTTPException(status_code=422, detail="Consent is required.")
     email = email.strip().lower()
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+    if not is_valid_email_address(email):
         raise HTTPException(status_code=422, detail="Please enter a valid email address.")
     candidate_name = name.strip()
     if len(candidate_name) < 2:
@@ -786,9 +803,6 @@ async def apply_to_job(
     timestamp = now_iso()
     expires = (datetime.now(timezone.utc) + timedelta(hours=REPORT_TTL_HOURS)).isoformat()
     digest = hashlib.sha256(data).hexdigest()
-    followup_token = secrets.token_urlsafe(36)
-    followup_digest = token_digest(followup_token)
-    followup_expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
     with connect() as conn:
         cur = conn.execute(
             """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,
@@ -803,20 +817,29 @@ async def apply_to_job(
             "INSERT INTO candidate_report_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
             (report_digest, app_id, expires),
         )
+        # Queue both emails in the same transaction as the application. A crash
+        # after commit cannot lose the notification, and retries never duplicate
+        # the application itself.
         conn.execute(
-            "INSERT INTO candidate_followup_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
-            (followup_digest, app_id, followup_expires),
+            """INSERT INTO recruitment_notification_outbox(application_id,event_type,status,created_at)
+               VALUES(?,?, 'pending', ?)""",
+            (app_id, "candidate_ack", timestamp),
+        )
+        conn.execute(
+            """INSERT INTO recruitment_notification_outbox(application_id,event_type,status,created_at)
+               VALUES(?,?, 'pending', ?)""",
+            (app_id, "recruiter_alert", timestamp),
         )
         conn.execute(
             "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
             (None, "application.submitted", "application", app_id, timestamp),
         )
-    email_sent = send_application_followup_email(candidate_name, email, job["title"], followup_token, idempotency_key=f"ttusa-application-{app_id}-ack")
     return {
         "success": True, "application_id": app_id, "report_token": report_token,
-        "followup_email_sent": email_sent,
+        "followup_email_sent": False,
+        "notifications_queued": True,
         "report_expires_at": expires,
-        "message": "Application received. Keep your private report link safe."
+        "message": "Application received. Your application confirmation is queued for email delivery."
     }
 
 
@@ -915,7 +938,7 @@ async def submit_candidate_followup(
     client_ip = request.client.host if request.client else "unknown"
     enforce_rate_limit("candidate-followup", client_ip, 5, 600, "Too many follow-up submissions. Please wait 10 minutes.")
     email = email.strip().lower()
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+    if not is_valid_email_address(email):
         raise HTTPException(status_code=422, detail="Enter a valid email address.")
     for value, label in ((dob,"DOB"),(us_entry_date,"US entry date")):
         try: datetime.strptime(value, "%d/%m/%Y")

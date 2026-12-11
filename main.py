@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from recruitment import init_recruitment_store, router as recruitment_router
 from notifications import process_outbox_event
+from email_validation import is_valid_email_address
 
 ROOT = Path(__file__).parent
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -137,9 +139,38 @@ def init_sqlite():
             if column not in existing:
                 conn.execute(f"ALTER TABLE enquiries ADD COLUMN {column} {definition}")
 
+async def _notification_worker_loop() -> None:
+    """Run durable notification outboxes on the existing web service instance.
+
+    This avoids a second Render service and keeps delivery credentials in the
+    existing service environment. Database claims/idempotency protect retries.
+    """
+    from notifications import dispatch_pending_notifications
+    from recruitment_notifications import dispatch_pending_application_notifications
+
+    interval = max(30, int(os.getenv("NOTIFICATION_WORKER_INTERVAL_SECONDS", "60")))
+    while True:
+        try:
+            profile_count, application_count = await asyncio.gather(
+                asyncio.to_thread(dispatch_pending_notifications, 100),
+                asyncio.to_thread(dispatch_pending_application_notifications, 100),
+            )
+            if profile_count or application_count:
+                logger.info(
+                    "Notification worker scanned profile_events=%s application_events=%s",
+                    profile_count, application_count,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Notification worker iteration failed")
+        await asyncio.sleep(interval)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global POOL
+    notification_task = None
     init_recruitment_store()
     if DATABASE_URL:
         from psycopg_pool import ConnectionPool
@@ -169,10 +200,34 @@ async def lifespan(app: FastAPI):
             conn.commit()
     else:
         init_sqlite()
-    yield
-    if POOL:
-        POOL.close()
-        POOL = None
+    if os.getenv("ENABLE_STARTUP_DATA_AUDIT", "").strip().lower() in {"1", "true", "yes"}:
+        try:
+            from scripts.audit_recruiter_job_ownership import run_ownership_audit
+            from scripts.retention_cleanup import run_retention
+
+            retention_result = await asyncio.to_thread(run_retention, execute=False)
+            ownership_result = await asyncio.to_thread(run_ownership_audit)
+            logger.info(
+                "Read-only startup data audit completed; retention=%s ownership=%s",
+                retention_result, ownership_result,
+            )
+        except Exception:
+            logger.exception("Read-only startup data audit failed; no records were changed")
+    if os.getenv("ENABLE_NOTIFICATION_WORKER", "").strip().lower() in {"1", "true", "yes"}:
+        notification_task = asyncio.create_task(_notification_worker_loop())
+        logger.info("Durable notification worker enabled")
+    try:
+        yield
+    finally:
+        if notification_task:
+            notification_task.cancel()
+            try:
+                await notification_task
+            except asyncio.CancelledError:
+                pass
+        if POOL:
+            POOL.close()
+            POOL = None
 
 app = FastAPI(title="Tech Talent USA", lifespan=lifespan)
 app.include_router(recruitment_router)
@@ -281,7 +336,7 @@ def home_health_probe():
 @app.get("/robots.txt", include_in_schema=False)
 def robots_txt():
     """Publish crawler guidance while keeping recruiter and candidate data private."""
-    content = "User-agent: *\\nAllow: /\\nDisallow: /api/\\nDisallow: /recruiterworkspace\\nDisallow: /recruiter\\nDisallow: /application\\nDisallow: /candidate-details\\nDisallow: /candidate-report\\nDisallow: /resume-intelligence\\nSitemap: https://techtalentusa.com/sitemap.xml\\n"
+    content = "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /recruiterworkspace\nDisallow: /recruiter\nDisallow: /application\nDisallow: /candidate-details\nDisallow: /candidate-report\nDisallow: /resume-intelligence\nSitemap: https://techtalentusa.com/sitemap.xml\n"
     return Response(content=content, media_type="text/plain; charset=utf-8")
 
 
@@ -370,8 +425,6 @@ async def submit_enquiry(
     website: str = Form("", max_length=300),
     resume: Optional[UploadFile] = File(None),
 ):
-    import re
-
     if website.strip():
         raise HTTPException(status_code=400, detail="Unable to process this submission.")
     if not consent:
@@ -381,7 +434,7 @@ async def submit_enquiry(
         "candidate-profile", client_ip, 5, 600,
         "Too many submissions. Please wait a few minutes and try again.",
     )
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
+    if not is_valid_email_address(email.strip()):
         raise HTTPException(status_code=422, detail="Please enter a valid email address.")
 
     resume_bytes = None
