@@ -95,3 +95,12 @@ def test_application_ack_worker_sends_and_marks_outbox_sent(tmp_path, monkeypatc
     assert state[0] == "sent"
     assert state[1] == "provider-123"
     assert followups == 1
+
+
+def test_application_detail_page_uses_cookie_session_not_legacy_bearer_token():
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parents[1] / "static" / "applicant-detail.js").read_text()
+    assert 'credentials:"same-origin"' in script
+    assert "sessionStorage" not in script
+    assert 'Authorization' not in script
