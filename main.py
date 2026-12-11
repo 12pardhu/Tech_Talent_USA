@@ -509,7 +509,7 @@ async def submit_enquiry(
                 raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid PDF.")
             resume_content_type = "application/pdf"
         else:
-            if not resume_bytes.startswith(b"PK\\x03\\x04") or not _is_safe_docx_package(resume_bytes):
+            if not resume_bytes.startswith(b"PK\x03\x04") or not _is_safe_docx_package(resume_bytes):
                 raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
             resume_content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
