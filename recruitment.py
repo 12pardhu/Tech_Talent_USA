@@ -917,9 +917,10 @@ async def create_resume_intelligence_draft(
     jd_text: str = Form(...),
     required_skills: str = Form(default=""),
     resume_file: UploadFile = File(...),
+    draft_text: str = Form(default=""),
     user=Depends(require_recruiter),
 ):
-    """Create a DOCX review draft by moving evidenced lines up, preserving all source text."""
+    """Create a DOCX from the recruiter-reviewed editable resume draft."""
     import io
     from docx import Document
     from docx.shared import Inches, Pt
@@ -946,12 +947,17 @@ async def create_resume_intelligence_draft(
     skills = requested[:80] if requested else suggest_jd_skills(jd)
     if not skills:
         raise HTTPException(status_code=422, detail="Enter required skills before generating a review draft.")
-    analysis = score_resume(source, skills)
-    supported = [item["skill"].lower() for item in analysis["skills"] if item["status"] == "Matched"]
-    lines = [line.strip() for line in source.splitlines() if line.strip()]
-    relevant = [line for line in lines if any(term in line.lower() for term in supported)]
-    remaining = [line for line in lines if line not in relevant]
-    ordered = relevant + remaining
+    if draft_text.strip():
+        if len(draft_text) > 60000:
+            raise HTTPException(status_code=413, detail="Updated resume draft must be 60,000 characters or fewer.")
+        ordered = [line.rstrip() for line in draft_text.splitlines()]
+    else:
+        analysis = score_resume(source, skills)
+        supported = [item["skill"].lower() for item in analysis["skills"] if item["status"] == "Matched"]
+        lines = [line.strip() for line in source.splitlines() if line.strip()]
+        relevant = [line for line in lines if any(term in line.lower() for term in supported)]
+        remaining = [line for line in lines if line not in relevant]
+        ordered = relevant + remaining
 
     document = Document()
     section = document.sections[0]
@@ -962,26 +968,9 @@ async def create_resume_intelligence_draft(
     normal = document.styles["Normal"]
     normal.font.name = "Arial"
     normal.font.size = Pt(9.5)
-    title = document.add_heading("Resume — JD Alignment Review Draft", 0)
-    title.style.font.name = "Arial"
-    p = document.add_paragraph()
-    p.add_run("Source file: ").bold = True
-    p.add_run(filename)
-    p = document.add_paragraph()
-    p.add_run("Required skills reviewed: ").bold = True
-    p.add_run(", ".join(skills))
-    p = document.add_paragraph()
-    p.add_run("Recruiter review required. ").bold = True
-    p.add_run("This draft only reorders existing extracted resume lines; original wording is preserved. Verify every detail with the candidate before use.")
-    document.add_heading("Relevant existing resume content", level=1)
-    if relevant:
-        for line in relevant:
-            document.add_paragraph(line, style="List Bullet")
-    else:
-        document.add_paragraph("No exact required-skill evidence lines were identified. Review the original content below manually.")
-    document.add_heading("Complete extracted source resume — wording preserved", level=1)
     for line in ordered:
-        document.add_paragraph(line)
+        if line.strip():
+            document.add_paragraph(line)
     output = io.BytesIO()
     document.save(output)
     output.seek(0)
