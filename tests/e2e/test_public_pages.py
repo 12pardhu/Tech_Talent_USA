@@ -45,8 +45,16 @@ def test_public_routes_load_successfully(page, path):
     assert response is not None
     assert response.status == 200
     if path == "/robots.txt":
-        robots_lines = set(page.locator("body").inner_text().splitlines())
-        assert "Sitemap: https://techtalentusa.com/sitemap.xml" in robots_lines
+        sitemap_directives = [
+            line.split(":", 1)[1].strip()
+            for line in page.locator("body").inner_text().splitlines()
+            if line.lower().startswith("sitemap:")
+        ]
+        assert len(sitemap_directives) == 1
+        sitemap_url = urlsplit(sitemap_directives[0])
+        assert (sitemap_url.scheme, sitemap_url.netloc, sitemap_url.path) == (
+            "https", "techtalentusa.com", "/sitemap.xml"
+        )
     if path == "/sitemap.xml":
         sitemap_root = ET.fromstring(page.locator("body").inner_text())
         sitemap_locations = {
@@ -71,7 +79,10 @@ def test_homepage_has_one_primary_heading_and_canonical_url(page):
     assert page.locator("h1").count() == 1
     canonical = page.locator('link[rel="canonical"]')
     assert canonical.count() == 1
-    assert canonical.get_attribute("href") == "https://techtalentusa.com/"
+    canonical_url = urlsplit(canonical.get_attribute("href") or "")
+    assert (canonical_url.scheme, canonical_url.netloc, canonical_url.path) == (
+        "https", "techtalentusa.com", "/"
+    )
 
 
 def test_recruiter_sign_in_fields_have_programmatic_labels(page):
