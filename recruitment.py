@@ -311,8 +311,30 @@ class JobInput(BaseModel):
     work_authorization: str = Field(default="Must be eligible to work on W2", max_length=240)
     experience: str = Field(default="", max_length=160)
 
+async def _read_post_model(request: Request, model):
+    """Accept JSON and browser-native URL-encoded POST bodies without using query strings."""
+    import json
+    from urllib.parse import parse_qs
+    from pydantic import ValidationError
+
+    raw = await request.body()
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    try:
+        if content_type == "application/json":
+            data = json.loads(raw or b"{}")
+        elif content_type == "application/x-www-form-urlencoded":
+            parsed = parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+            data = {key: values[-1] for key, values in parsed.items()}
+        else:
+            raise HTTPException(status_code=415, detail="Unsupported login request format.")
+        return model.model_validate(data)
+    except (ValueError, UnicodeDecodeError, ValidationError):
+        raise HTTPException(status_code=422, detail="Please provide valid form details.")
+
+
 @router.post("/setup")
-def setup_first_recruiter(payload: RecruiterSetup):
+async def setup_first_recruiter(request: Request):
+    payload = await _read_post_model(request, RecruiterSetup)
     expected = os.getenv("RECRUITMENT_SETUP_KEY")
     if not expected or not hmac.compare_digest(payload.setup_key, expected):
         raise HTTPException(status_code=403, detail="Recruiter setup is not enabled.")
@@ -344,7 +366,8 @@ def recover_recruiter_password(payload: RecruiterRecovery):
     return {"success": True, "message": "Password updated. Please sign in with the new password."}
 
 @router.post("/login")
-def recruiter_login(payload: RecruiterLogin, request: Request):
+async def recruiter_login(request: Request):
+    payload = await _read_post_model(request, RecruiterLogin)
     ip = request.client.host if request.client else "unknown"
     now = datetime.now(timezone.utc).timestamp()
     attempts = [stamp for stamp in LOGIN_ATTEMPTS.get(ip, []) if now - stamp < 600]
