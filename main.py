@@ -29,6 +29,7 @@ logging.getLogger("uvicorn.access").disabled = True
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS enquiries (
     id BIGSERIAL PRIMARY KEY,
+    enquiry_type VARCHAR(32) NOT NULL DEFAULT 'candidate_profile',
     company VARCHAR(160) NOT NULL,
     contact VARCHAR(120) NOT NULL,
     email VARCHAR(254) NOT NULL,
@@ -40,6 +41,11 @@ CREATE TABLE IF NOT EXISTS enquiries (
     positions INTEGER NOT NULL CHECK (positions > 0),
     message TEXT NOT NULL DEFAULT '',
     consent BOOLEAN NOT NULL DEFAULT FALSE,
+    work_arrangement VARCHAR(40) NOT NULL DEFAULT '',
+    employment_type VARCHAR(40) NOT NULL DEFAULT '',
+    jd_filename VARCHAR(255) NOT NULL DEFAULT '',
+    jd_content_type VARCHAR(120) NOT NULL DEFAULT '',
+    jd_data BYTEA,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries (created_at DESC);
@@ -93,10 +99,14 @@ def init_sqlite():
     with sqlite3.connect(SQLITE_PATH) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS enquiries (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enquiry_type TEXT NOT NULL DEFAULT 'candidate_profile',
             company TEXT NOT NULL, contact TEXT NOT NULL, email TEXT NOT NULL,
             phone TEXT NOT NULL, job_title TEXT NOT NULL, skills TEXT NOT NULL,
             experience TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '',
             positions INTEGER NOT NULL, message TEXT NOT NULL DEFAULT '',
+            work_arrangement TEXT NOT NULL DEFAULT '', employment_type TEXT NOT NULL DEFAULT '',
+            jd_filename TEXT NOT NULL DEFAULT '', jd_content_type TEXT NOT NULL DEFAULT '',
+            jd_data BLOB,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries(created_at)")
@@ -133,6 +143,12 @@ def init_sqlite():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_rate_limits_window ON request_rate_limits(window_start)")
         existing = {row[1] for row in conn.execute("PRAGMA table_info(enquiries)").fetchall()}
         for column, definition in (
+            ("enquiry_type", "TEXT NOT NULL DEFAULT 'candidate_profile'"),
+            ("work_arrangement", "TEXT NOT NULL DEFAULT ''"),
+            ("employment_type", "TEXT NOT NULL DEFAULT ''"),
+            ("jd_filename", "TEXT NOT NULL DEFAULT ''"),
+            ("jd_content_type", "TEXT NOT NULL DEFAULT ''"),
+            ("jd_data", "BLOB"),
             ("whatsapp_number", "TEXT NOT NULL DEFAULT ''"),
             ("resume_filename", "TEXT NOT NULL DEFAULT ''"),
             ("resume_content_type", "TEXT NOT NULL DEFAULT ''"),
@@ -200,6 +216,12 @@ async def lifespan(app: FastAPI):
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS resume_content_type VARCHAR(120) NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS resume_data BYTEA")
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS consent BOOLEAN NOT NULL DEFAULT FALSE")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS enquiry_type VARCHAR(32) NOT NULL DEFAULT 'candidate_profile'")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS work_arrangement VARCHAR(40) NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS employment_type VARCHAR(40) NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS jd_filename VARCHAR(255) NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS jd_content_type VARCHAR(120) NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS jd_data BYTEA")
             conn.commit()
     else:
         init_sqlite()
