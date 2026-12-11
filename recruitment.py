@@ -219,6 +219,9 @@ def init_recruitment_store():
             us_entry_date TEXT NOT NULL DEFAULT '', entry_visa TEXT NOT NULL DEFAULT '',
             updated_resume_name TEXT NOT NULL, updated_resume_bytes BLOB NOT NULL, submitted_at TEXT NOT NULL
         )""")
+        detail_columns = {row[1] for row in conn.execute("PRAGMA table_info(candidate_details)").fetchall()}
+        if "consent_at" not in detail_columns:
+            conn.execute("ALTER TABLE candidate_details ADD COLUMN consent_at TEXT NOT NULL DEFAULT ''")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)").fetchall()}
         if "resume_text" not in columns:
             conn.execute("ALTER TABLE applications ADD COLUMN resume_text TEXT NOT NULL DEFAULT ''")
