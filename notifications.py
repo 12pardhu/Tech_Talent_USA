@@ -161,7 +161,7 @@ def _build_email(enquiry: dict, event_type: str) -> dict:
             rows.append(
                 "<tr><td style='padding:10px;border-bottom:1px solid #e8edf3;font-weight:600'>"
                 + html.escape(label) + "</td><td style='padding:10px;border-bottom:1px solid #e8edf3'>"
-                + html.escape(value).replace("\\n", "<br>") + "</td></tr>"
+                + html.escape(value).replace("\n", "<br>") + "</td></tr>"
             )
         internal = os.getenv(
             "INTERNAL_NOTIFICATION_EMAIL", "pardhasaradhiganta02@gmail.com"
@@ -178,7 +178,7 @@ def _build_email(enquiry: dict, event_type: str) -> dict:
             "to": recipients,
             "reply_to": enquiry.get("email"),
             "subject": f"New staffing request: {enquiry.get('job_title') or 'Technology role'}",
-            "text": "\\n".join(lines),
+            "text": "\n".join(lines),
             "html": (
                 "<!doctype html><html><body style='font-family:Arial,sans-serif;background:#f3f6fa;padding:24px'>"
                 "<table role='presentation' width='100%' style='max-width:680px;margin:auto;background:#fff;border:1px solid #e5eaf1'>"
