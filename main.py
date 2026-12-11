@@ -486,7 +486,9 @@ async def submit_enquiry(
     }
 
     outbox_ids = []
-    # A role-specific application has its own durable notification outbox.\n    # Do not enqueue duplicate generic profile emails for the same submission.\n    event_types = [] if match_job_id.strip() else ["admin_profile", "candidate_ack"]
+    # A role-specific application has its own durable notification outbox.
+    # Do not enqueue duplicate generic profile emails for the same submission.
+    event_types = [] if match_job_id.strip() else ["admin_profile", "candidate_ack"]
     if POOL is not None:
         with POOL.connection() as conn:
             row = conn.execute(
