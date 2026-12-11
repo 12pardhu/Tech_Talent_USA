@@ -16,8 +16,8 @@ jobs:
     env:
       PYTHONPATH: .
       RECRUITMENT_TOKEN_PEPPER: ci-only-test-pepper-0123456789abcdef0123456789
-      RECRUITMENT_DATABASE_PATH: ${{ runner.temp }}/ttusa-recruitment.sqlite3
-      DATABASE_PATH: ${{ runner.temp }}/ttusa-enquiries.sqlite3
+      RECRUITMENT_DATABASE_PATH: /tmp/ttusa-recruitment.sqlite3
+      DATABASE_PATH: /tmp/ttusa-enquiries.sqlite3
       RECRUITMENT_SETUP_KEY: ci-only-setup-key-0123456789abcdef
       RATE_LIMIT_PEPPER: ci-only-rate-limit-pepper-0123456789abcdef
     steps:
@@ -42,8 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      DATABASE_PATH: ${{ runner.temp }}/ttusa-e2e-enquiries.sqlite3
-      RECRUITMENT_DATABASE_PATH: ${{ runner.temp }}/ttusa-e2e-recruitment.sqlite3
+      DATABASE_PATH: /tmp/ttusa-e2e-enquiries.sqlite3
+      RECRUITMENT_DATABASE_PATH: /tmp/ttusa-e2e-recruitment.sqlite3
       RECRUITMENT_TOKEN_PEPPER: synthetic-e2e-token-pepper-0123456789abcdef
       RECRUITMENT_SETUP_KEY: synthetic-e2e-setup-key-0123456789
       RATE_LIMIT_PEPPER: synthetic-e2e-rate-limit-pepper-0123456789
