@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -137,9 +138,38 @@ def init_sqlite():
             if column not in existing:
                 conn.execute(f"ALTER TABLE enquiries ADD COLUMN {column} {definition}")
 
+async def _notification_worker_loop() -> None:
+    """Run durable notification outboxes on the existing web service instance.
+
+    This avoids a second Render service and keeps delivery credentials in the
+    existing service environment. Database claims/idempotency protect retries.
+    """
+    from notifications import dispatch_pending_notifications
+    from recruitment_notifications import dispatch_pending_application_notifications
+
+    interval = max(30, int(os.getenv("NOTIFICATION_WORKER_INTERVAL_SECONDS", "60")))
+    while True:
+        try:
+            profile_count, application_count = await asyncio.gather(
+                asyncio.to_thread(dispatch_pending_notifications, 100),
+                asyncio.to_thread(dispatch_pending_application_notifications, 100),
+            )
+            if profile_count or application_count:
+                logger.info(
+                    "Notification worker scanned profile_events=%s application_events=%s",
+                    profile_count, application_count,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Notification worker iteration failed")
+        await asyncio.sleep(interval)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global POOL
+    notification_task = None
     init_recruitment_store()
     if DATABASE_URL:
         from psycopg_pool import ConnectionPool
@@ -169,10 +199,21 @@ async def lifespan(app: FastAPI):
             conn.commit()
     else:
         init_sqlite()
-    yield
-    if POOL:
-        POOL.close()
-        POOL = None
+    if os.getenv("ENABLE_NOTIFICATION_WORKER", "").strip().lower() in {"1", "true", "yes"}:
+        notification_task = asyncio.create_task(_notification_worker_loop())
+        logger.info("Durable notification worker enabled")
+    try:
+        yield
+    finally:
+        if notification_task:
+            notification_task.cancel()
+            try:
+                await notification_task
+            except asyncio.CancelledError:
+                pass
+        if POOL:
+            POOL.close()
+            POOL = None
 
 app = FastAPI(title="Tech Talent USA", lifespan=lifespan)
 app.include_router(recruitment_router)
