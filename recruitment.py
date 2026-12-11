@@ -189,10 +189,14 @@ def init_recruitment_store():
                 us_entry_date TEXT NOT NULL DEFAULT '', entry_visa TEXT NOT NULL DEFAULT '',
                 updated_resume_name TEXT NOT NULL, updated_resume_bytes BYTEA NOT NULL, consent_at TEXT NOT NULL, submitted_at TEXT NOT NULL
             )""")
+            conn.execute("ALTER TABLE candidate_details ADD COLUMN IF NOT EXISTS consent_at TEXT NOT NULL DEFAULT ''")
             for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
                 conn.execute(f"ALTER TABLE job_versions ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
-            for table in ("jobs", "job_versions"):
+            existing_details = {row[1] for row in conn.execute("PRAGMA table_info(candidate_details)").fetchall()}
+        if "consent_at" not in existing_details:
+            conn.execute("ALTER TABLE candidate_details ADD COLUMN consent_at TEXT NOT NULL DEFAULT ''")
+        for table in ("jobs", "job_versions"):
                 conn.execute(f"UPDATE {table} SET work_arrangement='Onsite / Hybrid (as per client requirement)' WHERE work_arrangement=''")
                 conn.execute(f"UPDATE {table} SET employment_type='W2 Only' WHERE employment_type=''")
                 conn.execute(f"UPDATE {table} SET work_authorization='Must be eligible to work on W2' WHERE work_authorization=''")
@@ -761,6 +765,8 @@ async def submit_candidate_followup(
     consent: bool = Form(False),
 ):
     import io, zipfile
+    if not consent:
+        raise HTTPException(status_code=422, detail="Consent is required to process these recruitment details.")
     email = email.strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         raise HTTPException(status_code=422, detail="Enter a valid email address.")
