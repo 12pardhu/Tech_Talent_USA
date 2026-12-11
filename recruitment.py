@@ -689,10 +689,12 @@ def export_recruiter_applications(user=Depends(require_recruiter)):
                      "Job ID","Job Title","Job Location","Work Arrangement","Employment Type",
                      "Work Authorization","Required Experience","Required Skills"])
     for row in rows:
-        writer.writerow([row["application_id"],row["name"],row["email"],row["phone"],row["status"],
-                         row["created_at"],row["resume_name"],row["match_score"],row["job_id"],
-                         row["job_title"],row["job_location"],row["work_arrangement"],
-                         row["employment_type"],row["work_authorization"],row["experience"],row["skills"]])
+        values = [row["application_id"],row["name"],row["email"],row["phone"],row["status"],
+                  row["created_at"],row["resume_name"],row["match_score"],row["job_id"],
+                  row["job_title"],row["job_location"],row["work_arrangement"],
+                  row["employment_type"],row["work_authorization"],row["experience"],row["skills"]]
+        # Prevent spreadsheet formula injection from user-controlled text fields.
+        writer.writerow([("'" + value) if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value for value in values])
     output.seek(0)
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv; charset=utf-8",
                              headers={"Content-Disposition": 'attachment; filename="tech-talent-usa-applicants.csv"',
