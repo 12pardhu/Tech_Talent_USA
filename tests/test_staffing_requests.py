@@ -165,3 +165,22 @@ def test_staffing_notification_payloads_are_private_and_escaped(monkeypatch):
     assert acknowledgement["to"] == ["hiring@example.test"]
     assert "internal-only@example.test" not in acknowledgement["to"]
     assert "staffing request" in acknowledgement["subject"].lower()
+
+
+def test_staffing_request_ui_is_linked_and_recruiter_tab_is_present():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    public_page = (root / "static" / "staffing-request.html").read_text(encoding="utf-8")
+    public_script = (root / "static" / "staffing-request.js").read_text(encoding="utf-8")
+    recruiter_page = (root / "static" / "recruiter.html").read_text(encoding="utf-8")
+    recruiter_script = (root / "static" / "staffing-requests.js").read_text(encoding="utf-8")
+    how_we_work = (root / "static" / "how-we-work.html").read_text(encoding="utf-8")
+
+    assert 'id="staffing-request-form"' in public_page
+    assert 'name="jd_file"' in public_page
+    assert "/api/staffing-requests" in public_script
+    assert 'data-tab="staffing-requests"' in recruiter_page
+    assert "/static/staffing-requests.js" in recruiter_page
+    assert "/recruiter/staffing-requests" in recruiter_script
+    assert "/staffing-request" in how_we_work
