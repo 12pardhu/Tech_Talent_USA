@@ -333,6 +333,10 @@ def job_requirements_page():
 def contact_page():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 
+@app.get("/staffing-request", response_class=HTMLResponse)
+def staffing_request_page():
+    return (ROOT / "static" / "staffing-request.html").read_text(encoding="utf-8")
+
 @app.get("/careers", response_class=HTMLResponse)
 def recruitment_careers_page():
     return (ROOT / "static" / "careers.html").read_text(encoding="utf-8")
@@ -585,3 +589,107 @@ async def submit_enquiry(
     for outbox_id in outbox_ids:
         background_tasks.add_task(process_outbox_event, outbox_id)
     return {"success": True, "enquiry_id": enquiry_id, "message": "Your profile has been received."}
+
+
+@app.post("/api/staffing-requests", status_code=201)
+async def submit_staffing_request(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    company: str = Form(..., min_length=2, max_length=160),
+    contact: str = Form(..., min_length=2, max_length=120),
+    email: str = Form(..., max_length=254),
+    phone: str = Form(..., min_length=7, max_length=30),
+    job_title: str = Form(..., min_length=2, max_length=160),
+    skills: str = Form(..., min_length=2, max_length=1000),
+    experience: str = Form("", max_length=80),
+    location: str = Form(..., min_length=2, max_length=160),
+    positions: int = Form(1, ge=1, le=500),
+    work_arrangement: str = Form("Flexible", max_length=40),
+    employment_type: str = Form("Contract", max_length=40),
+    message: str = Form("", max_length=3000),
+    consent: bool = Form(False),
+    website: str = Form("", max_length=300),
+    jd_file: Optional[UploadFile] = File(None),
+):
+    if website.strip():
+        raise HTTPException(status_code=400, detail="Unable to process this submission.")
+    if not consent:
+        raise HTTPException(status_code=422, detail="Please confirm the privacy notice before submitting.")
+    if not is_valid_email_address(email.strip()):
+        raise HTTPException(status_code=422, detail="Please enter a valid business email address.")
+
+    client_ip = request.client.host if request.client else "unknown"
+    consume_main_rate_limit(
+        "staffing-request", client_ip, 5, 3600,
+        "Too many staffing requests. Please try again later.",
+    )
+
+    jd_bytes = None
+    jd_filename = ""
+    jd_content_type = ""
+    if jd_file and jd_file.filename:
+        jd_filename = Path(jd_file.filename.replace("\\\\", "/")).name
+        extension = Path(jd_filename).suffix.lower()
+        if extension not in {".pdf", ".docx"}:
+            raise HTTPException(status_code=400, detail="Job description must be a PDF or DOCX file.")
+        jd_bytes = await jd_file.read(10 * 1024 * 1024 + 1)
+        if len(jd_bytes) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Job description file must be 10 MB or smaller.")
+        if extension == ".pdf":
+            if not jd_bytes.startswith(b"%PDF-"):
+                raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid PDF.")
+            jd_content_type = "application/pdf"
+        else:
+            if not jd_bytes.startswith(b"PK\\x03\\x04"):
+                raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid DOCX document.")
+            jd_content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+    values = (
+        "staffing_request", company.strip(), contact.strip(), email.strip(), phone.strip(),
+        job_title.strip(), skills.strip(), experience.strip(), location.strip(), positions,
+        message.strip(), consent, work_arrangement.strip(), employment_type.strip(),
+        jd_filename, jd_content_type, jd_bytes,
+    )
+    outbox_ids = []
+    if POOL is not None:
+        with POOL.connection() as conn:
+            row = conn.execute(
+                """INSERT INTO enquiries
+                (enquiry_type,company,contact,email,phone,job_title,skills,experience,location,
+                 positions,message,consent,work_arrangement,employment_type,jd_filename,jd_content_type,jd_data)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                RETURNING id""",
+                values,
+            ).fetchone()
+            request_id = row[0]
+            for event_type in ("staffing_request_alert", "client_ack"):
+                queued = conn.execute(
+                    "INSERT INTO notification_outbox(enquiry_id,event_type) VALUES(%s,%s) RETURNING id",
+                    (request_id, event_type),
+                ).fetchone()
+                outbox_ids.append(queued[0])
+            conn.commit()
+    else:
+        with sqlite3.connect(SQLITE_PATH) as conn:
+            cur = conn.execute(
+                """INSERT INTO enquiries
+                (enquiry_type,company,contact,email,phone,job_title,skills,experience,location,
+                 positions,message,consent,work_arrangement,employment_type,jd_filename,jd_content_type,jd_data)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                values,
+            )
+            request_id = cur.lastrowid
+            for event_type in ("staffing_request_alert", "client_ack"):
+                queued = conn.execute(
+                    "INSERT INTO notification_outbox(enquiry_id,event_type) VALUES(?,?)",
+                    (request_id, event_type),
+                )
+                outbox_ids.append(queued.lastrowid)
+
+    for outbox_id in outbox_ids:
+        background_tasks.add_task(process_outbox_event, outbox_id)
+    return {
+        "success": True,
+        "request_id": request_id,
+        "message": "Your staffing request has been received. Our team will contact you.",
+    }
