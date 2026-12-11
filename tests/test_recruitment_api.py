@@ -1,6 +1,7 @@
 import io
 
 from docx import Document
+from openpyxl import load_workbook
 from fastapi.testclient import TestClient
 
 
@@ -118,6 +119,9 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         assert public_job["employment_type"] == "W2 Only"
         assert public_job["experience"] == "8–10 Years"
 
+        followup_tokens = []
+        monkeypatch.setattr(recruitment, "send_application_followup_email",
+                            lambda name, email, title, token: followup_tokens.append(token) or True)
         response = client.post(
             f"/api/v1/recruitment/jobs/{job_id}/applications",
             data={"name": "Synthetic Candidate", "email": "candidate@example.com", "phone": "5550100", "consent": "true"},
@@ -126,6 +130,30 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         )
         assert response.status_code == 201, response.text
         report_token = response.json()["report_token"]
+        assert response.json()["followup_email_sent"] is True
+        assert len(followup_tokens) == 1
+        followup = client.post(
+            "/api/v1/recruitment/candidate-followup/" + followup_tokens[0],
+            data={"candidate_name":"Synthetic Candidate","contact":"5550100",
+                  "whatsapp_number":"5550101","email":"candidate@example.com",
+                  "technology":"Python, FastAPI","linkedin":"https://linkedin.com/in/synthetic",
+                  "dob":"01/01/2000","current_location":"Texas","current_visa":"F-1 OPT",
+                  "us_entry_date":"01/01/2024","entry_visa":"F-1","consent":"true"},
+            files={"updated_resume":("updated.docx",_resume_bytes(),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert followup.status_code == 200, followup.text
+        workbook_response = client.get(
+            f"/api/v1/recruitment/recruiter/applications/export.xlsx?job_id={job_id}",
+            headers=headers,
+        )
+        assert workbook_response.status_code == 200, workbook_response.text
+        workbook = load_workbook(io.BytesIO(workbook_response.content), read_only=True)
+        assert set(workbook.sheetnames) == {"Applicants","Candidate Details","Job Requirements"}
+        assert workbook["Applicants"].max_row == 2
+        assert workbook["Candidate Details"].max_row == 2
+        assert workbook["Job Requirements"].max_row == 2
+        assert workbook["Candidate Details"]["F2"].value == "Python, FastAPI"
         report = client.get("/api/v1/recruitment/candidate-report/" + report_token)
         assert report.status_code == 200
         assert report.json()["match_score"] is not None
