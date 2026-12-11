@@ -30,7 +30,7 @@ def test_public_seo_routes_exclude_private_recruiter_pages(tmp_path, monkeypatch
         assert {
             "https://techtalentusa.com/",
             "https://techtalentusa.com/job-requirements",
-            "https://techtalentusa.com/privacy",
+            "https://techtalentusa.com/privacy",\n            "https://techtalentusa.com/staffing-request",
         }.issubset(sitemap_urls)
         sitemap_paths = {urlsplit(url).path for url in sitemap_urls}
         assert sitemap_paths.isdisjoint({"/recruiterworkspace", "/candidate-report"})
