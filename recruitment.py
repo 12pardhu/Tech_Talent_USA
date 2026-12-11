@@ -1585,3 +1585,80 @@ def recruiter_candidate_profile_resume(profile_id: int, user=Depends(require_rec
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+# Client staffing requests --------------------------------------------------
+def _website_staffing_requests(request_id: int | None = None, include_jd: bool = False):
+    import main as website_main
+
+    columns = (
+        "id, company, contact, email, phone, job_title, skills, experience, "
+        "location, positions, message, work_arrangement, employment_type, "
+        "jd_filename, created_at"
+    )
+    if include_jd:
+        columns += ", jd_data"
+    sql = f"SELECT {columns} FROM enquiries WHERE enquiry_type='staffing_request'"
+    params = ()
+    if request_id is not None:
+        sql += " AND id=%s" if website_main.POOL is not None else " AND id=?"
+        params = (request_id,)
+    sql += " ORDER BY created_at DESC"
+    if request_id is not None:
+        sql += " LIMIT 1"
+
+    if website_main.POOL is not None:
+        with website_main.POOL.connection() as conn:
+            cursor = conn.execute(sql, params)
+            names = [column.name for column in cursor.description]
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    with sqlite3.connect(website_main.SQLITE_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+@router.get("/recruiter/staffing-requests")
+def recruiter_staffing_requests(user=Depends(require_recruiter)):
+    requests = _website_staffing_requests()
+    record_audit_event(user["id"], "staffing_request.list", "staffing_request")
+    for item in requests:
+        item["has_jd"] = bool(item.get("jd_filename"))
+    return requests
+
+
+@router.get("/recruiter/staffing-requests/{request_id}")
+def recruiter_staffing_request_detail(request_id: int, user=Depends(require_recruiter)):
+    requests = _website_staffing_requests(request_id)
+    if not requests:
+        raise HTTPException(status_code=404, detail="Staffing request not found.")
+    record_audit_event(user["id"], "staffing_request.view", "staffing_request", request_id)
+    item = requests[0]
+    item["has_jd"] = bool(item.get("jd_filename"))
+    return item
+
+
+@router.get("/recruiter/staffing-requests/{request_id}/jd")
+def recruiter_staffing_request_jd(request_id: int, user=Depends(require_recruiter)):
+    from fastapi.responses import Response
+
+    requests = _website_staffing_requests(request_id, include_jd=True)
+    if not requests or not requests[0].get("jd_data"):
+        raise HTTPException(status_code=404, detail="Job description file not found.")
+    item = requests[0]
+    record_audit_event(user["id"], "staffing_request.jd_download", "staffing_request", request_id)
+    filename = Path(str(item.get("jd_filename") or "job-description").replace("\\\\", "/")).name
+    filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename).strip(" .")[:180] or "job-description"
+    media_type = (
+        "application/pdf" if filename.lower().endswith(".pdf")
+        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    return Response(
+        content=item["jd_data"],
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
