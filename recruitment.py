@@ -947,6 +947,101 @@ def export_recruiter_applications(job_id: Optional[int] = None, user=Depends(req
                              headers={"Content-Disposition": 'attachment; filename="tech-talent-usa-applicants.csv"',
                                       "Cache-Control":"private, no-store"})
 
+@router.get("/recruiter/applications/export.xlsx")
+def export_recruiter_applications_xlsx(job_id: Optional[int] = None, user=Depends(require_recruiter)):
+    """Build a recruiter-owned Excel workbook, optionally scoped to one job requirement."""
+    import io
+    import json
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from fastapi.responses import StreamingResponse
+
+    with connect() as conn:
+        if job_id is not None:
+            owned = conn.execute(
+                "SELECT id,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,status "
+                "FROM jobs WHERE id=? AND created_by=?", (job_id, user["id"])
+            ).fetchone()
+            if not owned:
+                raise HTTPException(status_code=404, detail="Job requirement not found.")
+            jobs = [owned]
+        else:
+            jobs = conn.execute(
+                "SELECT id,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,status "
+                "FROM jobs WHERE created_by=? ORDER BY created_at DESC", (user["id"],)
+            ).fetchall()
+        rows = conn.execute(
+            """SELECT a.id AS application_id,a.name,a.email,a.phone,a.status,a.created_at,
+                      a.resume_name,a.match_score,j.id AS job_id,j.title AS job_title,
+                      j.location AS job_location,j.work_arrangement,j.employment_type,
+                      j.work_authorization,j.experience,j.skills
+               FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE j.created_by=? AND (? IS NULL OR j.id=?)
+               ORDER BY j.title,a.created_at DESC""",
+            (user["id"], job_id, job_id),
+        ).fetchall()
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Applicants"
+    headers = ["Application ID","Candidate Name","Email","Phone","Application Status",
+               "Submitted At (UTC)","Resume File","JD-to-Resume Match Score (%)",
+               "Job ID","Job Title","Job Location","Work Arrangement","Employment Type",
+               "Work Authorization","Required Experience","Required Skills"]
+    ws.append(headers)
+    for row in rows:
+        values = [row["application_id"],row["name"],row["email"],row["phone"],row["status"],
+                  row["created_at"],row["resume_name"],row["match_score"],row["job_id"],
+                  row["job_title"],row["job_location"],row["work_arrangement"],
+                  row["employment_type"],row["work_authorization"],row["experience"],row["skills"]]
+        ws.append([("'" + str(v)) if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@"))
+                   else (str(v) if v is not None else "") for v in values])
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="17365D")
+        cell.alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[1].height = 32
+    for col in ws.columns:
+        letter = col[0].column_letter
+        ws.column_dimensions[letter].width = min(max(max(len(str(c.value or "")) for c in col)+2,14),36)
+
+    req = wb.create_sheet("Job Requirements")
+    req.append(["Job ID","Job Title","Location","Work Arrangement","Employment Type",
+                "Work Authorization","Required Experience","Required Skills","Job Status","Full Job Description"])
+    for job in jobs:
+        req.append([job["id"],job["title"],job["location"],job["work_arrangement"],
+                    job["employment_type"],job["work_authorization"],job["experience"],
+                    ", ".join(json.loads(job["skills"] or "[]")),job["status"],job["description"]])
+    for cell in req[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="17365D")
+        cell.alignment = Alignment(wrap_text=True, vertical="center")
+    req.freeze_panes = "A2"
+    req.auto_filter.ref = req.dimensions
+    for col in req.columns:
+        letter = col[0].column_letter
+        req.column_dimensions[letter].width = min(max(max(len(str(c.value or "")) for c in col)+2,16),48)
+    for row in req.iter_rows(min_row=2):
+        row[-1].alignment = Alignment(wrap_text=True, vertical="top")
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    if job_id is not None:
+        safe_title = re.sub(r"[^A-Za-z0-9_-]+", "-", jobs[0]["title"]).strip("-").lower() or "job"
+        filename = f"{safe_title}-applicants.xlsx"
+    else:
+        filename = "tech-talent-usa-applicants-by-requirement.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                 "Cache-Control":"private, no-store"}
+    )
+
+
 @router.get("/recruiter/applications/{application_id}/resume")
 def recruiter_resume(application_id: int, user=Depends(require_recruiter)):
     with connect() as conn:
