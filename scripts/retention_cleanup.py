@@ -64,7 +64,18 @@ def run_retention(*, execute: bool = False, as_of: datetime | None = None) -> di
             conn, f"SELECT COUNT(*) FROM enquiries WHERE {condition}",
             (cutoff_iso,),
         )
+        outbox_count = _scalar(
+            conn,
+            f"""SELECT COUNT(*) FROM notification_outbox
+                WHERE enquiry_id IN (SELECT id FROM enquiries WHERE {condition})""",
+            (cutoff_iso,),
+        )
         if execute:
+            conn.execute(
+                f"""DELETE FROM notification_outbox
+                    WHERE enquiry_id IN (SELECT id FROM enquiries WHERE {condition})""",
+                (cutoff_iso,),
+            )
             conn.execute(f"DELETE FROM enquiries WHERE {condition}", (cutoff_iso,))
             conn.execute(
                 f"""INSERT INTO enquiry_retention_runs
@@ -128,6 +139,7 @@ def run_retention(*, execute: bool = False, as_of: datetime | None = None) -> di
         "retention_days": RETENTION_DAYS,
         "cutoff_at_utc": cutoff_iso,
         "enquiries_eligible_or_deleted": enquiry_count,
+        "notification_outbox_events_eligible_or_deleted": outbox_count,
         "applications_eligible_or_deleted": app_count,
         "candidate_details_eligible_or_deleted": details_count,
         "report_tokens_eligible_or_deleted": report_count,
