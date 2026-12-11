@@ -160,7 +160,7 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
 
         followup_tokens = []
         monkeypatch.setattr(recruitment, "send_application_followup_email",
-                            lambda name, email, title, token: followup_tokens.append(token) or True)
+                            lambda name, email, title, token, idempotency_key=None: followup_tokens.append(token) or True)
         response = client.post(
             f"/api/v1/recruitment/jobs/{job_id}/applications",
             data={"name": "Synthetic Candidate", "email": "candidate@example.com", "phone": "5550100", "consent": "true"},
