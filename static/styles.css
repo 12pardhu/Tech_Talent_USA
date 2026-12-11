@@ -1064,3 +1064,11 @@ body.modal-open{overflow:hidden}
 .registration-modal-close:hover{background:#dfeafa}
 @keyframes registration-modal-in{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
 @media(prefers-reduced-motion:reduce){.registration-modal-card{animation:none}}
+
+/* Mobile layout guard: keep the animated hero illustration inside its grid track. */
+@media(max-width:650px){
+ .hero{grid-template-columns:minmax(0,1fr);width:100%;max-width:100%}
+ .hero-copy,.hero-art,.hero-scene{min-width:0;max-width:100%}
+ .hero-art{width:100%;overflow:hidden}
+ .hero-scene{width:100%}
+}
