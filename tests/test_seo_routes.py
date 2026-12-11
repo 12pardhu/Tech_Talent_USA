@@ -1,3 +1,6 @@
+import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
+
 from fastapi.testclient import TestClient
 
 
@@ -14,15 +17,20 @@ def test_public_seo_routes_exclude_private_recruiter_pages(tmp_path, monkeypatch
     with TestClient(main.app) as client:
         robots = client.get("/robots.txt")
         assert robots.status_code == 200
-        assert "Sitemap: https://techtalentusa.com/sitemap.xml" in robots.text
-        assert "Disallow: /api/" in robots.text
-        assert "Disallow: /recruiterworkspace" in robots.text
+        robots_lines = set(robots.text.splitlines())
+        assert "Sitemap: https://techtalentusa.com/sitemap.xml" in robots_lines
+        assert "Disallow: /api/" in robots_lines
+        assert "Disallow: /recruiterworkspace" in robots_lines
 
         sitemap = client.get("/sitemap.xml")
         assert sitemap.status_code == 200
         assert "application/xml" in sitemap.headers["content-type"]
-        assert "https://techtalentusa.com/" in sitemap.text
-        assert "https://techtalentusa.com/job-requirements" in sitemap.text
-        assert "https://techtalentusa.com/privacy" in sitemap.text
-        assert "/recruiterworkspace" not in sitemap.text
-        assert "/candidate-report" not in sitemap.text
+        sitemap_root = ET.fromstring(sitemap.text)
+        sitemap_urls = {node.text for node in sitemap_root.iter() if node.tag.endswith("loc")}
+        assert {
+            "https://techtalentusa.com/",
+            "https://techtalentusa.com/job-requirements",
+            "https://techtalentusa.com/privacy",
+        }.issubset(sitemap_urls)
+        sitemap_paths = {urlsplit(url).path for url in sitemap_urls}
+        assert sitemap_paths.isdisjoint({"/recruiterworkspace", "/candidate-report"})
