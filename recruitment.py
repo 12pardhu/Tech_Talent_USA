@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS candidate_details (
  email TEXT NOT NULL, technology TEXT NOT NULL DEFAULT '', linkedin TEXT NOT NULL DEFAULT '',
  dob TEXT NOT NULL DEFAULT '', current_location TEXT NOT NULL DEFAULT '', current_visa TEXT NOT NULL DEFAULT '',
  us_entry_date TEXT NOT NULL DEFAULT '', entry_visa TEXT NOT NULL DEFAULT '',
- updated_resume_name TEXT NOT NULL, updated_resume_bytes BLOB NOT NULL, submitted_at TEXT NOT NULL
+ updated_resume_name TEXT NOT NULL, updated_resume_bytes BLOB NOT NULL, consent_at TEXT NOT NULL, submitted_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS recruitment_audit (
  id INTEGER PRIMARY KEY AUTOINCREMENT, recruiter_id INTEGER, action TEXT NOT NULL,
@@ -187,7 +187,7 @@ def init_recruitment_store():
                 email TEXT NOT NULL, technology TEXT NOT NULL DEFAULT '', linkedin TEXT NOT NULL DEFAULT '',
                 dob TEXT NOT NULL DEFAULT '', current_location TEXT NOT NULL DEFAULT '', current_visa TEXT NOT NULL DEFAULT '',
                 us_entry_date TEXT NOT NULL DEFAULT '', entry_visa TEXT NOT NULL DEFAULT '',
-                updated_resume_name TEXT NOT NULL, updated_resume_bytes BYTEA NOT NULL, submitted_at TEXT NOT NULL
+                updated_resume_name TEXT NOT NULL, updated_resume_bytes BYTEA NOT NULL, consent_at TEXT NOT NULL, submitted_at TEXT NOT NULL
             )""")
             for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
@@ -758,6 +758,7 @@ async def submit_candidate_followup(
     us_entry_date: str = Form(..., max_length=10),
     entry_visa: str = Form(..., max_length=120),
     updated_resume: UploadFile = File(...),
+    consent: bool = Form(False),
 ):
     import io, zipfile
     email = email.strip().lower()
@@ -791,9 +792,9 @@ async def submit_candidate_followup(
             raise HTTPException(status_code=404, detail="This application link is invalid or expired.")
         if row["submitted_at"]:
             raise HTTPException(status_code=409, detail="Details have already been submitted.")
-        conn.execute("""INSERT INTO candidate_details(application_id,candidate_name,contact,whatsapp_number,email,technology,linkedin,dob,current_location,current_visa,us_entry_date,entry_visa,updated_resume_name,updated_resume_bytes,submitted_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (row["application_id"],candidate_name.strip(),contact.strip(),whatsapp_number.strip(),email,technology.strip(),linkedin.strip(),dob,current_location.strip(),current_visa.strip(),us_entry_date,entry_visa.strip(),filename,data,now_iso()))
+        conn.execute("""INSERT INTO candidate_details(application_id,candidate_name,contact,whatsapp_number,email,technology,linkedin,dob,current_location,current_visa,us_entry_date,entry_visa,updated_resume_name,updated_resume_bytes,consent_at,submitted_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (row["application_id"],candidate_name.strip(),contact.strip(),whatsapp_number.strip(),email,technology.strip(),linkedin.strip(),dob,current_location.strip(),current_visa.strip(),us_entry_date,entry_visa.strip(),filename,data,now_iso(),now_iso()))
         conn.execute("UPDATE candidate_followup_tokens SET submitted_at=? WHERE token_hash=?", (now_iso(), token_digest(token)))
     return {"success": True, "message": "Thank you. Your details and updated resume have been submitted successfully."}
 
@@ -804,6 +805,20 @@ def recruiter_candidate_details(user=Depends(require_recruiter)):
             FROM candidate_details d JOIN applications a ON a.id=d.application_id JOIN jobs j ON j.id=a.job_id
             WHERE j.created_by=? ORDER BY d.submitted_at DESC""",(user["id"],)).fetchall()
     return [dict(row) for row in rows]
+
+@router.get("/recruiter/candidate-details/{application_id}/resume")
+def recruiter_updated_resume(application_id: int, user=Depends(require_recruiter)):
+    with connect() as conn:
+        row=conn.execute("""SELECT d.updated_resume_name,d.updated_resume_bytes FROM candidate_details d
+            JOIN applications a ON a.id=d.application_id JOIN jobs j ON j.id=a.job_id
+            WHERE d.application_id=? AND j.created_by=?""",(application_id,user["id"])).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Updated candidate resume not found.")
+    media="application/pdf" if row["updated_resume_name"].lower().endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    from fastapi.responses import Response
+    safe_name=re.sub(r"[^A-Za-z0-9._-]","_",row["updated_resume_name"])
+    return Response(content=row["updated_resume_bytes"],media_type=media,
+        headers={"Content-Disposition":f'attachment; filename="{safe_name}"',"Cache-Control":"private, no-store"})
 
 @router.get("/recruiter/candidate-details/export.xlsx")
 def export_candidate_details_xlsx(user=Depends(require_recruiter)):
