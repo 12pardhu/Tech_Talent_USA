@@ -157,7 +157,7 @@ def init_sqlite():
             ("jd_data", "BLOB"),
             ("staffing_status", "TEXT NOT NULL DEFAULT 'new'"),
             ("staffing_internal_notes", "TEXT NOT NULL DEFAULT ''"),
-            ("staffing_updated_at", "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"),
+            ("staffing_updated_at", "TEXT NOT NULL DEFAULT ''"),
             ("whatsapp_number", "TEXT NOT NULL DEFAULT ''"),
             ("resume_filename", "TEXT NOT NULL DEFAULT ''"),
             ("resume_content_type", "TEXT NOT NULL DEFAULT ''"),
