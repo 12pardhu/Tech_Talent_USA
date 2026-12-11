@@ -158,9 +158,13 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         assert public_job["employment_type"] == "W2 Only"
         assert public_job["experience"] == "8–10 Years"
 
-        followup_tokens = []
-        monkeypatch.setattr(recruitment, "send_application_followup_email",
-                            lambda name, email, title, token, idempotency_key=None: followup_tokens.append(token) or True)
+        import re
+        import recruitment_notifications
+        sent_messages = []
+        monkeypatch.setattr(
+            recruitment_notifications, "_send_resend_email",
+            lambda body, idempotency_key: sent_messages.append(body) or (True, "synthetic-provider-id", None),
+        )
         response = client.post(
             f"/api/v1/recruitment/jobs/{job_id}/applications",
             data={"name": "Synthetic Candidate", "email": "candidate@example.com", "phone": "5550100", "consent": "true"},
@@ -169,10 +173,15 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         )
         assert response.status_code == 201, response.text
         report_token = response.json()["report_token"]
-        assert response.json()["followup_email_sent"] is True
-        assert len(followup_tokens) == 1
+        assert response.json()["followup_email_sent"] is False
+        assert response.json()["notifications_queued"] is True
+        assert recruitment_notifications.dispatch_pending_application_notifications() == 2
+        candidate_email = next(message for message in sent_messages if message["to"] == ["candidate@example.com"])
+        token_match = re.search(r"token=([A-Za-z0-9_-]+)", candidate_email["text"])
+        assert token_match, "worker should generate a secure follow-up token when sending"
+        followup_token = token_match.group(1)
         followup = client.post(
-            "/api/v1/recruitment/candidate-followup/" + followup_tokens[0],
+            "/api/v1/recruitment/candidate-followup/" + followup_token,
             data={"candidate_name":"Synthetic Candidate","contact":"5550100",
                   "whatsapp_number":"5550101","email":"candidate@example.com",
                   "technology":"Python, FastAPI","linkedin":"https://linkedin.com/in/synthetic",
