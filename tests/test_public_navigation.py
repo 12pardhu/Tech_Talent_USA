@@ -14,7 +14,7 @@ EXPECTED_PUBLIC_NAV = [
 
 
 def test_public_navigation_matches_approved_site_map():
-    pages = ["/", "/about", "/services", "/how-we-work", "/present-future"]
+    pages = ["/", "/about", "/services", "/how-we-work", "/present-future", "/privacy"]
     with TestClient(main.app) as client:
         for path in pages:
             response = client.get(path)
