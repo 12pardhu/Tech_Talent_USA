@@ -156,8 +156,12 @@ def recruitment_apply_page():
 
 @app.get("/recruiterworkspace", response_class=HTMLResponse)
 def recruiter_workspace_page():
-    """Recruiter workspace at the branded public-facing path."""
-    return (ROOT / "static" / "recruiter.html").read_text(encoding="utf-8")
+    """Serve the recruiter workspace without browser caching during auth/session bootstrap."""
+    response = HTMLResponse((ROOT / "static" / "recruiter.html").read_text(encoding="utf-8"))
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
 
 @app.get("/recruiter", include_in_schema=False)
 def recruiter_dashboard_legacy_redirect():
