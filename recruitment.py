@@ -337,15 +337,6 @@ def enforce_rate_limit(action: str, client_ip: str, limit: int, window_seconds: 
         )
 
 
-def clear_rate_limit(action: str, client_ip: str):
-    bucket_key = rate_limit_bucket_key(action, client_ip)
-    with connect() as conn:
-        conn.execute(
-            "DELETE FROM request_rate_limits WHERE bucket_key=? AND action=?",
-            (bucket_key, action),
-        )
-
-
 def require_recruiter(request: Request, authorization: Optional[str] = Header(default=None)):
     _validate_cookie_request_origin(request)
     if authorization and authorization.startswith("Bearer "):
@@ -465,7 +456,7 @@ async def recruiter_login(request: Request):
         row = conn.execute("SELECT * FROM recruiters WHERE email=?", (payload.email.lower().strip(),)).fetchone()
         if not row or not verify_secret(payload.password, row["password_hash"]):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
-        clear_rate_limit("recruiter-login", ip)
+        conn.execute("DELETE FROM request_rate_limits WHERE bucket_key=? AND action=?", (rate_limit_bucket_key("recruiter-login", ip), "recruiter-login"))
         token = secrets.token_urlsafe(40)
         expires = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
         conn.execute("INSERT INTO recruiter_sessions(token_hash,recruiter_id,expires_at) VALUES(?,?,?)",
