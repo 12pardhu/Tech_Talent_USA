@@ -665,6 +665,39 @@ def recruiter_applications(user=Depends(require_recruiter)):
         ).fetchall()
     return [dict(r) for r in rows]
 
+
+@router.get("/recruiter/applications/export.csv")
+def export_recruiter_applications(user=Depends(require_recruiter)):
+    """Export all applications owned by this recruiter as a spreadsheet-friendly CSV."""
+    import csv
+    import io
+    from fastapi.responses import StreamingResponse
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT a.id AS application_id,a.name,a.email,a.phone,a.status,a.created_at,
+                      a.resume_name,a.match_score,j.id AS job_id,j.title AS job_title,
+                      j.location AS job_location,j.work_arrangement,j.employment_type,
+                      j.work_authorization,j.experience,j.skills
+               FROM applications a JOIN jobs j ON j.id=a.job_id
+               WHERE j.created_by=? ORDER BY a.created_at DESC""",
+            (user["id"],),
+        ).fetchall()
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["Application ID","Candidate Name","Email","Phone","Application Status",
+                     "Submitted At (UTC)","Resume File","JD-to-Resume Match Score (%)",
+                     "Job ID","Job Title","Job Location","Work Arrangement","Employment Type",
+                     "Work Authorization","Required Experience","Required Skills"])
+    for row in rows:
+        writer.writerow([row["application_id"],row["name"],row["email"],row["phone"],row["status"],
+                         row["created_at"],row["resume_name"],row["match_score"],row["job_id"],
+                         row["job_title"],row["job_location"],row["work_arrangement"],
+                         row["employment_type"],row["work_authorization"],row["experience"],row["skills"]])
+    output.seek(0)
+    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": 'attachment; filename="tech-talent-usa-applicants.csv"',
+                                      "Cache-Control":"private, no-store"})
+
 @router.get("/recruiter/applications/{application_id}/resume")
 def recruiter_resume(application_id: int, user=Depends(require_recruiter)):
     with connect() as conn:
@@ -752,7 +785,9 @@ def recruiter_application_detail(application_id: int, user=Depends(require_recru
     with connect() as conn:
         row = conn.execute(
             """SELECT a.id,a.job_id,a.name,a.email,a.phone,a.status,a.match_score,a.match_details,
-                      a.created_at,a.resume_name,j.title AS job_title
+                      a.created_at,a.resume_name,a.resume_text,j.title AS job_title,
+                      j.location AS job_location,j.description AS job_description,j.skills AS required_skills,
+                      j.work_arrangement,j.employment_type,j.work_authorization,j.experience
                FROM applications a JOIN jobs j ON j.id=a.job_id
                WHERE a.id=? AND j.created_by=?""",
             (application_id, user["id"]),
@@ -761,6 +796,19 @@ def recruiter_application_detail(application_id: int, user=Depends(require_recru
         raise HTTPException(status_code=404, detail="Application not found.")
     result = dict(row)
     result["matching_details"] = json.loads(result.pop("match_details")) if result.get("match_details") else None
+    resume_text = result.pop("resume_text", "") or ""
+    # ATS readiness is a transparent text/readability checklist, not a vendor ATS score.
+    checks = {
+        "Readable text extracted": len(resume_text.strip()) >= 200,
+        "Contact information detected": bool(re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", resume_text)),
+        "Experience section detected": bool(re.search(r"\b(experience|employment|work history)\b", resume_text, re.I)),
+        "Education section detected": bool(re.search(r"\b(education|academic|university|college)\b", resume_text, re.I)),
+        "Skills section detected": bool(re.search(r"\b(skills|technical skills|technologies)\b", resume_text, re.I)),
+    }
+    result["ats_readiness"] = {"score": round(sum(checks.values()) / len(checks) * 100),
+                               "checks": [{"label": label, "passed": passed} for label, passed in checks.items()],
+                               "notice": "A document-structure/readability checklist only; not a score from an external ATS vendor."}
+    result["required_skills"] = json.loads(result["required_skills"])
     return result
 
 
