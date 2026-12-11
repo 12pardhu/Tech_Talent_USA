@@ -337,6 +337,15 @@ def enforce_rate_limit(action: str, client_ip: str, limit: int, window_seconds: 
         )
 
 
+def record_audit_event(recruiter_id: Optional[int], action: str, target_type: str, target_id: Optional[int] = None):
+    """Record access to sensitive candidate data without logging candidate values or tokens."""
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (recruiter_id, action, target_type, target_id, now_iso()),
+        )
+
+
 def require_recruiter(request: Request, authorization: Optional[str] = Header(default=None)):
     _validate_cookie_request_origin(request)
     if authorization and authorization.startswith("Bearer "):
@@ -791,6 +800,10 @@ async def apply_to_job(
             "INSERT INTO candidate_followup_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
             (followup_digest, app_id, followup_expires),
         )
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (None, "application.submitted", "application", app_id, timestamp),
+        )
     email_sent = send_application_followup_email(candidate_name, email, job["title"], followup_token)
     return {
         "success": True, "application_id": app_id, "report_token": report_token,
@@ -849,17 +862,19 @@ def send_application_followup_email(candidate_name: str, candidate_email: str, j
 @router.get("/candidate-followup/{token}")
 def candidate_followup_info(token: str):
     with connect() as conn:
-        row = conn.execute("""SELECT a.name,a.email,a.phone,j.title,t.expires_at,t.submitted_at
+        row = conn.execute("""SELECT a.id AS application_id,a.name,a.email,a.phone,j.title,t.expires_at,t.submitted_at
             FROM candidate_followup_tokens t JOIN applications a ON a.id=t.application_id
             JOIN jobs j ON j.id=a.job_id WHERE t.token_hash=?""", (token_digest(token),)).fetchone()
     if not row or row["expires_at"] <= now_iso():
         raise HTTPException(status_code=404, detail="This application link is invalid or expired.")
     if row["submitted_at"]:
         raise HTTPException(status_code=409, detail="Your details have already been submitted. Please contact our recruiting team if you need to update them.")
+    record_audit_event(None, "candidate_followup.viewed", "application", row["application_id"])
     return {"candidate_name": row["name"], "email": row["email"], "phone": row["phone"], "job_title": row["title"]}
 
 @router.post("/candidate-followup/{token}")
 async def submit_candidate_followup(
+    request: Request,
     token: str,
     candidate_name: str = Form(..., min_length=2, max_length=120),
     contact: str = Form(..., max_length=40),
@@ -878,6 +893,8 @@ async def submit_candidate_followup(
     import io, zipfile
     if not consent:
         raise HTTPException(status_code=422, detail="Consent is required to process these recruitment details.")
+    client_ip = request.client.host if request.client else "unknown"
+    enforce_rate_limit("candidate-followup", client_ip, 5, 600, "Too many follow-up submissions. Please wait 10 minutes.")
     email = email.strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         raise HTTPException(status_code=422, detail="Enter a valid email address.")
@@ -913,6 +930,10 @@ async def submit_candidate_followup(
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (row["application_id"],candidate_name.strip(),contact.strip(),whatsapp_number.strip(),email,technology.strip(),linkedin.strip(),dob,current_location.strip(),current_visa.strip(),us_entry_date,entry_visa.strip(),filename,data,now_iso(),now_iso()))
         conn.execute("UPDATE candidate_followup_tokens SET submitted_at=? WHERE token_hash=?", (now_iso(), token_digest(token)))
+        conn.execute(
+            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+            (None, "candidate_details.submitted", "application", row["application_id"], now_iso()),
+        )
     return {"success": True, "message": "Thank you. Your details and updated resume have been submitted successfully."}
 
 @router.get("/recruiter/candidate-details")
@@ -921,6 +942,7 @@ def recruiter_candidate_details(user=Depends(require_recruiter)):
         rows=conn.execute("""SELECT d.application_id,d.candidate_name,d.contact,d.whatsapp_number,d.email,d.technology,d.linkedin,d.dob,d.current_location,d.current_visa,d.us_entry_date,d.entry_visa,d.updated_resume_name,d.submitted_at,j.id AS job_id,j.title AS job_title,a.status
             FROM candidate_details d JOIN applications a ON a.id=d.application_id JOIN jobs j ON j.id=a.job_id
             WHERE j.created_by=? ORDER BY d.submitted_at DESC""",(user["id"],)).fetchall()
+    record_audit_event(user["id"], "candidate_details.list_viewed", "candidate_details")
     return [dict(row) for row in rows]
 
 @router.get("/recruiter/candidate-details/{application_id}/resume")
@@ -931,6 +953,7 @@ def recruiter_updated_resume(application_id: int, user=Depends(require_recruiter
             WHERE d.application_id=? AND j.created_by=?""",(application_id,user["id"])).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Updated candidate resume not found.")
+    record_audit_event(user["id"], "candidate_details.resume_downloaded", "application", application_id)
     media="application/pdf" if row["updated_resume_name"].lower().endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     from fastapi.responses import Response
     safe_name=re.sub(r"[^A-Za-z0-9._-]","_",row["updated_resume_name"])
@@ -959,6 +982,7 @@ def export_candidate_details_xlsx(user=Depends(require_recruiter)):
     for col in ws.columns:
         letter=col[0].column_letter; ws.column_dimensions[letter].width=min(max(max(len(str(c.value or "")) for c in col)+2,14),34)
     out=io.BytesIO();wb.save(out);out.seek(0)
+    record_audit_event(user["id"], "candidate_details.exported_xlsx", "candidate_details")
     return StreamingResponse(out,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":'attachment; filename="tech-talent-usa-candidate-details.xlsx"',"Cache-Control":"private, no-store"})
 
@@ -972,6 +996,7 @@ def candidate_report(token: str):
         ).fetchone()
     if not row or row["revoked_at"] or row["expires_at"] <= now_iso():
         raise HTTPException(status_code=404, detail="This private report link is invalid or expired.")
+    record_audit_event(None, "candidate_report.viewed", "application", row["id"])
     import json
     details = json.loads(row["match_details"]) if row["match_details"] else None
     return {"candidate_name": row["name"], "application_status": row["status"],
@@ -986,6 +1011,7 @@ def recruiter_applications(user=Depends(require_recruiter)):
                FROM applications a JOIN jobs j ON j.id=a.job_id
                WHERE j.created_by=? ORDER BY a.created_at DESC""", (user["id"],)
         ).fetchall()
+    record_audit_event(user["id"], "applications.list_viewed", "applications")
     return [dict(r) for r in rows]
 
 
@@ -1005,6 +1031,7 @@ def export_recruiter_applications(job_id: Optional[int] = None, user=Depends(req
                WHERE j.created_by=? AND (? IS NULL OR j.id=?) ORDER BY a.created_at DESC""",
             (user["id"], job_id, job_id),
         ).fetchall()
+    record_audit_event(user["id"], "applications.exported_csv", "applications", job_id)
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(["Application ID","Candidate Name","Email","Phone","Application Status",
@@ -1123,6 +1150,7 @@ def export_recruiter_applications_xlsx(job_id: Optional[int] = None, user=Depend
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
+    record_audit_event(user["id"], "applications.exported_xlsx", "applications", job_id)
     if job_id is not None:
         safe_title = re.sub(r"[^A-Za-z0-9_-]+", "-", jobs[0]["title"]).strip("-").lower() or "job"
         filename = f"{safe_title}-applicants.xlsx"
@@ -1145,6 +1173,7 @@ def recruiter_resume(application_id: int, user=Depends(require_recruiter)):
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Application not found.")
+    record_audit_event(user["id"], "application.resume_downloaded", "application", application_id)
     from fastapi.responses import Response
     media = "application/pdf" if row["resume_name"].lower().endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     return Response(content=row["resume_bytes"], media_type=media,
@@ -1232,6 +1261,7 @@ def recruiter_application_detail(application_id: int, user=Depends(require_recru
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Application not found.")
+    record_audit_event(user["id"], "application.viewed", "application", application_id)
     result = dict(row)
     result["matching_details"] = json.loads(result.pop("match_details")) if result.get("match_details") else None
     resume_text = result.pop("resume_text", "") or ""
