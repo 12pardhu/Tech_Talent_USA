@@ -1,6 +1,6 @@
 const CACHE_NAME = "ttusa-shell-v1";
 const APP_SHELL = [
-  "/offline.html",
+  "/static/offline.html",
   "/static/styles.css",
   "/static/recruitment.css",
   "/static/resume-intelligence.css",
@@ -8,6 +8,7 @@ const APP_SHELL = [
   "/static/recruitment.js",
   "/static/resume-intelligence.js",
   "/static/pwa.js",
+  "/static/pwa.css",
   "/static/icons/tech-talent-usa.svg"
 ];
 
@@ -58,7 +59,7 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(() => caches.match("/offline.html"))
+      fetch(request).catch(() => caches.match("/static/offline.html"))
     );
   }
 });
