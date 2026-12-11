@@ -1072,3 +1072,9 @@ body.modal-open{overflow:hidden}
  .hero-art{width:100%;overflow:hidden}
  .hero-scene{width:100%}
 }
+
+/* The off-canvas mobile menu must not enlarge the document's scrollable width. */
+@media(max-width:680px){
+ nav{transform:none;clip-path:inset(0 0 0 100%);transition:clip-path .5s var(--motion),visibility .5s var(--motion)}
+ nav.open{transform:none;clip-path:inset(0)}
+}
