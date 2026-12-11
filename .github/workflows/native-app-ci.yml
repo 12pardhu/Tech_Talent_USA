@@ -1,0 +1,77 @@
+name: Native Android and macOS app CI
+
+on:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/native-app-ci.yml"
+  push:
+    branches:
+      - main
+      - feature/native-android-macos-apps
+    paths:
+      - "mobile/**"
+      - ".github/workflows/native-app-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-build:
+    name: Android debug build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android platform project
+        working-directory: mobile
+        run: flutter create --platforms=android --org com.techtalentusa .
+      - name: Resolve dependencies
+        working-directory: mobile
+        run: flutter pub get
+      - name: Analyze Dart code
+        working-directory: mobile
+        run: flutter analyze
+      - name: Build Android debug APK
+        working-directory: mobile
+        run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tech-talent-usa-android-debug
+          path: mobile/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+
+  macos-build:
+    name: macOS release build (unsigned CI validation)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate macOS platform project
+        working-directory: mobile
+        run: flutter create --platforms=macos --org com.techtalentusa .
+      - name: Resolve dependencies
+        working-directory: mobile
+        run: flutter pub get
+      - name: Analyze Dart code
+        working-directory: mobile
+        run: flutter analyze
+      - name: Build macOS app
+        working-directory: mobile
+        run: flutter build macos --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tech-talent-usa-macos-unsigned
+          path: mobile/build/macos/Build/Products/Release/techtalentusa.app
+          if-no-files-found: error
