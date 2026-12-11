@@ -23,16 +23,14 @@ def test_public_navigation_matches_approved_site_map():
             nav_start = html.index('<nav id="site-nav"')
             nav_end = html.index("</nav>", nav_start) + len("</nav>")
             nav_html = html[nav_start:nav_end]
-            actual = []
             import re
-            for label, href in re.findall(
-                r'<a\\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+            actual = []
+            for href, label in re.findall(
+                r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
                 nav_html,
                 flags=re.DOTALL,
             ):
                 clean_label = re.sub(r"<[^>]+>", "", label).strip()
-                clean_href = re.sub(r"<[^>]+>", "", href).strip()
-                actual.append((clean_href, clean_label))
-            expected = [(href, label) for label, href in EXPECTED_PUBLIC_NAV]
-            assert actual == expected, f"{path}: {actual}"
+                actual.append((clean_label, href))
+            assert actual == EXPECTED_PUBLIC_NAV, f"{path}: {actual}"
             assert "Job Requirements" not in nav_html
