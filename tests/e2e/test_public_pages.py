@@ -58,7 +58,7 @@ def test_public_routes_load_successfully(page, path):
             "https", "techtalentusa.com", "/sitemap.xml"
         )
     if path == "/sitemap.xml":
-        sitemap_root = ET.fromstring(page.locator("body").inner_text())
+        sitemap_root = ET.fromstring(response.text())
         sitemap_locations = {
             (parsed.scheme, parsed.netloc, parsed.path)
             for node in sitemap_root.iter()
