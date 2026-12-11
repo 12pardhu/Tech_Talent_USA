@@ -79,7 +79,6 @@ def test_application_ack_worker_sends_and_marks_outbox_sent(tmp_path, monkeypatc
     sent = []
     sender = lambda body, key: (sent.append((body, key)) is None, "provider-123", None)
     monkeypatch.setattr(notifications, "_send_resend_email", sender)
-    monkeypatch.setattr(notifications, "_send_resend_email", sender)
     monkeypatch.setattr(__import__("recruitment_notifications"), "_send_resend_email", sender)
     assert notifications.process_application_notification(outbox_id) is True
     assert len(sent) == 1
