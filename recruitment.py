@@ -1489,3 +1489,84 @@ async def create_resume_intelligence_draft(
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": f'attachment; filename="{safe_base}-jd-review-draft.docx"'}
     )
+
+
+# Candidate profile inbox ---------------------------------------------------
+# Public profile submissions live in the website enquiries database, separate
+# from job applications. These recruiter-only read endpoints expose only the
+# minimum metadata needed to review a profile and stream its resume on demand.
+def _website_candidate_profiles(profile_id: int | None = None, include_resume: bool = False):
+    import main as website_main
+
+    columns = (
+        "id, contact AS name, email, phone, whatsapp_number, experience, "
+        "location, skills, message, resume_filename, created_at"
+    )
+    if include_resume:
+        columns += ", resume_data"
+    sql = (
+        f"SELECT {columns} FROM enquiries "
+        "WHERE company='Candidate profile'"
+    )
+    params = ()
+    if profile_id is not None:
+        sql += " AND id=%s" if website_main.POOL is not None else " AND id=?"
+        params = (profile_id,)
+    sql += " ORDER BY created_at DESC"
+    if profile_id is not None:
+        sql += " LIMIT 1"
+
+    if website_main.POOL is not None:
+        with website_main.POOL.connection() as conn:
+            cursor = conn.execute(sql, params)
+            names = [column.name for column in cursor.description]
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    with sqlite3.connect(website_main.SQLITE_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+@router.get("/recruiter/profiles")
+def recruiter_candidate_profiles(user=Depends(require_recruiter)):
+    profiles = _website_candidate_profiles()
+    safe_profiles = []
+    for profile in profiles:
+        profile["has_resume"] = bool(profile.get("resume_filename"))
+        safe_profiles.append(profile)
+    return safe_profiles
+
+
+@router.get("/recruiter/profiles/{profile_id}")
+def recruiter_candidate_profile_detail(profile_id: int, user=Depends(require_recruiter)):
+    profiles = _website_candidate_profiles(profile_id)
+    if not profiles:
+        raise HTTPException(status_code=404, detail="Candidate profile not found.")
+    profile = profiles[0]
+    profile["has_resume"] = bool(profile.get("resume_filename"))
+    return profile
+
+
+@router.get("/recruiter/profiles/{profile_id}/resume")
+def recruiter_candidate_profile_resume(profile_id: int, user=Depends(require_recruiter)):
+    from fastapi.responses import Response
+
+    profiles = _website_candidate_profiles(profile_id, include_resume=True)
+    if not profiles or not profiles[0].get("resume_data"):
+        raise HTTPException(status_code=404, detail="Candidate resume not found.")
+    profile = profiles[0]
+    filename = Path(profile.get("resume_filename") or "candidate-resume").name
+    filename = filename.replace('"', "").replace("\\r", "").replace("\\n", "")
+    media_type = (
+        "application/pdf" if filename.lower().endswith(".pdf")
+        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    return Response(
+        content=profile["resume_data"],
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
