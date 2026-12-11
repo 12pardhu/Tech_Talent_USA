@@ -231,3 +231,14 @@ def test_recruiter_endpoints_require_authentication():
     import main
     with TestClient(main.app) as client:
         assert client.get("/api/v1/recruitment/recruiter/applications").status_code == 401
+
+
+def test_bounded_email_validator_accepts_and_rejects_shapes():
+    from email_validation import is_valid_email_address
+
+    assert is_valid_email_address("candidate@example.com")
+    assert is_valid_email_address("first.last+tag@example.co.in")
+    assert not is_valid_email_address("candidate@@example.com")
+    assert not is_valid_email_address("candidate@example")
+    assert not is_valid_email_address("candidate @example.com")
+    assert not is_valid_email_address("a" * 255 + "@example.com")
