@@ -49,8 +49,13 @@ def test_public_routes_load_successfully(page, path):
         assert "Sitemap: https://techtalentusa.com/sitemap.xml" in robots_lines
     if path == "/sitemap.xml":
         sitemap_root = ET.fromstring(page.locator("body").inner_text())
-        sitemap_urls = {node.text for node in sitemap_root.iter() if node.tag.endswith("loc")}
-        assert "https://techtalentusa.com/" in sitemap_urls
+        sitemap_locations = {
+            (parsed.scheme, parsed.netloc, parsed.path)
+            for node in sitemap_root.iter()
+            if node.tag.endswith("loc") and node.text
+            for parsed in [urlsplit(node.text)]
+        }
+        assert ("https", "techtalentusa.com", "/") in sitemap_locations
 
 
 def test_homepage_navigation_has_named_links(page):
