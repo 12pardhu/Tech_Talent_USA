@@ -25,6 +25,14 @@ def _seed_retention_databases(tmp_path, monkeypatch):
                 ("Candidate profile", "Synthetic Candidate", email, "5550100",
                  "Candidate registration", "Python", 1, created, 1),
             )
+        old_id = conn.execute(
+            "SELECT id FROM enquiries WHERE email=?",
+            ("old@example.test",),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO notification_outbox(enquiry_id,event_type) VALUES(?,?)",
+            (old_id, "admin_profile"),
+        )
 
     with recruitment.connect() as conn:
         conn.execute(
@@ -92,6 +100,7 @@ def test_retention_dry_run_does_not_delete_candidate_records(tmp_path, monkeypat
     assert result["mode"] == "dry_run"
     assert result["retention_days"] == 365
     assert result["enquiries_eligible_or_deleted"] == 1
+    assert result["notification_outbox_events_eligible_or_deleted"] == 1
     assert result["applications_eligible_or_deleted"] == 1
     assert result["candidate_details_eligible_or_deleted"] == 1
     assert result["report_tokens_eligible_or_deleted"] == 1
@@ -99,6 +108,7 @@ def test_retention_dry_run_does_not_delete_candidate_records(tmp_path, monkeypat
 
     with main.sqlite3.connect(main.SQLITE_PATH) as conn:
         assert conn.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM notification_outbox").fetchone()[0] == 1
     with recruitment.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM applications").fetchone()[0] == 2
         assert conn.execute("SELECT COUNT(*) FROM candidate_details").fetchone()[0] == 1
@@ -120,6 +130,7 @@ def test_retention_execution_removes_old_candidate_data_but_preserves_jobs_and_r
     with main.sqlite3.connect(main.SQLITE_PATH) as conn:
         assert conn.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0] == 1
         assert conn.execute("SELECT email FROM enquiries").fetchone()[0] == "recent@example.test"
+        assert conn.execute("SELECT COUNT(*) FROM notification_outbox").fetchone()[0] == 0
         assert conn.execute("SELECT records_deleted FROM enquiry_retention_runs").fetchone()[0] == 1
 
     with recruitment.connect() as conn:
