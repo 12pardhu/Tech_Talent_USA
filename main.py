@@ -1,983 +1,466 @@
-"""Isolated recruitment feature API.
-
-Development-only SQLite store is separate from the existing enquiries database.
-Set RECRUITMENT_DATABASE_PATH locally. Production staging must use a dedicated
-RECRUITMENT_DATABASE_URL adapter and private object storage before real data.
-"""
-from __future__ import annotations
-
-import hashlib
-import hmac
 import logging
 import os
-import re
-import secrets
-import socket
 import sqlite3
-from urllib.parse import urlsplit
-from datetime import datetime, timedelta, timezone
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, Request
-from pydantic import BaseModel, Field
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, EmailStr, Field
+from recruitment import init_recruitment_store, router as recruitment_router
 
-router = APIRouter(prefix="/api/v1/recruitment", tags=["recruitment"])
-DB_PATH = os.getenv("RECRUITMENT_DATABASE_PATH", str(Path(__file__).resolve().parent / "recruitment_dev.sqlite3"))
-MAX_RESUME_BYTES = 5 * 1024 * 1024
-REPORT_TTL_HOURS = 72
-TOKEN_PEPPER = os.getenv("RECRUITMENT_TOKEN_PEPPER")
-LOGIN_ATTEMPTS: dict[str, list[float]] = {}
-APPLICATION_ATTEMPTS: dict[str, list[float]] = {}
+ROOT = Path(__file__).parent
+DATABASE_URL = os.getenv("DATABASE_URL")
+SQLITE_PATH = os.getenv("DATABASE_PATH", str(ROOT / "local_enquiries.db"))
+POOL = None
+SUBMISSION_ATTEMPTS = {}
+logger = logging.getLogger("tech_talent_usa")
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS recruiters (
- id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE,
- password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'recruiter',
- created_at TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS enquiries (
+    id BIGSERIAL PRIMARY KEY,
+    company VARCHAR(160) NOT NULL,
+    contact VARCHAR(120) NOT NULL,
+    email VARCHAR(254) NOT NULL,
+    phone VARCHAR(30) NOT NULL,
+    job_title VARCHAR(160) NOT NULL,
+    skills TEXT NOT NULL,
+    experience VARCHAR(80) NOT NULL DEFAULT '',
+    location VARCHAR(160) NOT NULL DEFAULT '',
+    positions INTEGER NOT NULL CHECK (positions > 0),
+    message TEXT NOT NULL DEFAULT '',
+    consent BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE IF NOT EXISTS recruiter_sessions (
- token_hash TEXT PRIMARY KEY, recruiter_id INTEGER NOT NULL REFERENCES recruiters(id),
- expires_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS jobs (
- id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
- description TEXT NOT NULL, skills TEXT NOT NULL, work_arrangement TEXT NOT NULL DEFAULT '', employment_type TEXT NOT NULL DEFAULT '',
- work_authorization TEXT NOT NULL DEFAULT '', experience TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft',
- created_by INTEGER NOT NULL REFERENCES recruiters(id), created_at TEXT NOT NULL,
- updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS job_versions (
- id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
- version_number INTEGER NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
- description TEXT NOT NULL, skills TEXT NOT NULL, work_arrangement TEXT NOT NULL DEFAULT '', employment_type TEXT NOT NULL DEFAULT '',
- work_authorization TEXT NOT NULL DEFAULT '', experience TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL REFERENCES recruiters(id),
- created_at TEXT NOT NULL, UNIQUE(job_id, version_number)
-);
-CREATE TABLE IF NOT EXISTS applications (
- id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
- name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
- resume_name TEXT NOT NULL, resume_bytes BLOB NOT NULL, resume_sha256 TEXT NOT NULL,
- consent_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received',
- resume_text TEXT NOT NULL DEFAULT '', match_score INTEGER, match_details TEXT, created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_recruitment_jobs_status ON jobs(status);
-CREATE INDEX IF NOT EXISTS idx_recruitment_applications_job ON applications(job_id, created_at);
-CREATE TABLE IF NOT EXISTS candidate_report_tokens (
- token_hash TEXT PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
- expires_at TEXT NOT NULL, revoked_at TEXT
-);
-CREATE TABLE IF NOT EXISTS recruitment_audit (
- id INTEGER PRIMARY KEY AUTOINCREMENT, recruiter_id INTEGER, action TEXT NOT NULL,
- target_type TEXT NOT NULL, target_id INTEGER, created_at TEXT NOT NULL
-);
+CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries (created_at DESC);
 """
 
-RECRUITMENT_DATABASE_URL = os.getenv("RECRUITMENT_DATABASE_URL")
+class Enquiry(BaseModel):
+    company: str = Field(min_length=2, max_length=160)
+    contact: str = Field(min_length=2, max_length=120)
+    email: EmailStr
+    phone: str = Field(min_length=7, max_length=30)
+    job_title: str = Field(min_length=2, max_length=160)
+    skills: str = Field(min_length=2, max_length=1000)
+    experience: str = Field(default="", max_length=80)
+    location: str = Field(default="", max_length=160)
+    positions: int = Field(ge=1, le=500)
+    message: str = Field(default="", max_length=3000)
 
-logger = logging.getLogger("tech_talent_usa.recruitment")
+def init_sqlite():
+    with sqlite3.connect(SQLITE_PATH) as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS enquiries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company TEXT NOT NULL, contact TEXT NOT NULL, email TEXT NOT NULL,
+            phone TEXT NOT NULL, job_title TEXT NOT NULL, skills TEXT NOT NULL,
+            experience TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '',
+            positions INTEGER NOT NULL, message TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries(created_at)")
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(enquiries)").fetchall()}
+        for column, definition in (
+            ("whatsapp_number", "TEXT NOT NULL DEFAULT ''"),
+            ("resume_filename", "TEXT NOT NULL DEFAULT ''"),
+            ("resume_content_type", "TEXT NOT NULL DEFAULT ''"),
+            ("resume_data", "BLOB"),
+            ("consent", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in existing:
+                conn.execute(f"ALTER TABLE enquiries ADD COLUMN {column} {definition}")
 
-class HybridRow(dict):
-    """Mapping row that also supports SQLite-style integer indexing."""
-    def __getitem__(self, key):
-        if isinstance(key, int):
-            return tuple(self.values())[key]
-        return super().__getitem__(key)
-
-def _hybrid_row(cursor):
-    # PostgreSQL commands such as CREATE TABLE and DROP TABLE have no row description.
-    if cursor.description is None:
-        return None
-    columns = [column.name for column in cursor.description]
-    return lambda values: HybridRow(zip(columns, values))
-
-class PostgresConnection:
-    """Small compatibility layer for the existing parameterized SQL in this module."""
-    def __init__(self, conn):
-        self._conn = conn
-    def __enter__(self):
-        return self
-    def __exit__(self, exc_type, exc, tb):
-        self._conn.__exit__(exc_type, exc, tb)
-    def execute(self, sql, params=()):
-        return self._conn.execute(sql.replace("?", "%s"), params)
-
-def connect():
-    if RECRUITMENT_DATABASE_URL:
-        import psycopg
-        # Log only the hostname and DNS outcome; never log credentials or the URI.
-        parsed = urlsplit(RECRUITMENT_DATABASE_URL.strip())
-        hostname = parsed.hostname
-        if not hostname:
-            logger.error("Recruitment PostgreSQL URL has no parseable hostname.")
-            raise RuntimeError("RECRUITMENT_DATABASE_URL must contain a valid database hostname.")
-        try:
-            ipv4_addresses = sorted({
-                item[4][0]
-                for item in socket.getaddrinfo(
-                    hostname, parsed.port or 5432,
-                    family=socket.AF_INET, type=socket.SOCK_STREAM,
-                )
-            })
-            if not ipv4_addresses:
-                raise RuntimeError("The recruitment PostgreSQL hostname has no IPv4 address.")
-            hostaddr = ipv4_addresses[0]
-            logger.warning(
-                "Recruitment PostgreSQL DNS resolved host=%s ipv4_count=%s; using resolved address.",
-                hostname, len(ipv4_addresses),
-            )
-        except socket.gaierror as exc:
-            logger.error("Recruitment PostgreSQL DNS lookup failed host=%s error=%s", hostname, exc.__class__.__name__)
-            raise
-        # Pass hostaddr to libpq to avoid a second, potentially failing DNS lookup.
-        # Keep the hostname in conninfo for TLS certificate/hostname verification.
-        conn = psycopg.connect(
-            RECRUITMENT_DATABASE_URL.strip().replace("postgres://", "postgresql://", 1),
-            hostaddr=hostaddr,
-            row_factory=_hybrid_row,
-            connect_timeout=10,
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global POOL
+    init_recruitment_store()
+    if DATABASE_URL:
+        from psycopg_pool import ConnectionPool
+        connection_string = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+        POOL = ConnectionPool(
+            conninfo=connection_string,
+            min_size=int(os.getenv("DB_POOL_MIN", "1")),
+            max_size=int(os.getenv("DB_POOL_MAX", "3")),
+            timeout=10,
+            # Neon/serverless PostgreSQL may close idle SSL sessions. Validate
+            # pooled connections before handing them to request handlers.
+            check=ConnectionPool.check_connection,
+            # Recycle connections regularly so stale sessions are not reused.
+            max_lifetime=300,
+            max_idle=60,
+            reconnect_timeout=30,
+            open=False,
         )
-        return PostgresConnection(conn)
-    conn = sqlite3.connect(DB_PATH, timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+        POOL.open()
+        with POOL.connection() as conn:
+            conn.execute(SCHEMA)
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS whatsapp_number VARCHAR(30) NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS resume_filename VARCHAR(255) NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS resume_content_type VARCHAR(120) NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS resume_data BYTEA")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS consent BOOLEAN NOT NULL DEFAULT FALSE")
+            conn.commit()
+    else:
+        init_sqlite()
+    yield
+    if POOL:
+        POOL.close()
+        POOL = None
 
-def postgres_schema_sql():
-    """Translate the canonical recruitment schema to PostgreSQL DDL."""
-    return (
-        SCHEMA
-        .replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
-        # Keep foreign-key column widths aligned with BIGSERIAL primary keys.
-        .replace("recruiter_id INTEGER", "recruiter_id BIGINT")
-        .replace("job_id INTEGER", "job_id BIGINT")
-        .replace("application_id INTEGER", "application_id BIGINT")
-        .replace("created_by INTEGER", "created_by BIGINT")
-        .replace("target_id INTEGER", "target_id BIGINT")
-        .replace(" BLOB ", " BYTEA ")
-    )
+app = FastAPI(title="Tech Talent USA", lifespan=lifespan)
+app.include_router(recruitment_router)
 
-def init_recruitment_store():
-    if RECRUITMENT_DATABASE_URL:
-        # Keep this database separate from the main website enquiry database.
-        with connect() as conn:
-            for statement in postgres_schema_sql().split(";"):
-                if statement.strip():
-                    conn.execute(statement)
-            conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_text TEXT NOT NULL DEFAULT ''")
-            for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
-                conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
-                conn.execute(f"ALTER TABLE job_versions ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
-            for table in ("jobs", "job_versions"):
-                conn.execute(f"UPDATE {table} SET work_arrangement='Onsite / Hybrid (as per client requirement)' WHERE work_arrangement=''")
-                conn.execute(f"UPDATE {table} SET employment_type='W2 Only' WHERE employment_type=''")
-                conn.execute(f"UPDATE {table} SET work_authorization='Must be eligible to work on W2' WHERE work_authorization=''")
-            conn.execute(
-                """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
-                   SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
-                   FROM jobs j WHERE NOT EXISTS
-                   (SELECT 1 FROM job_versions v WHERE v.job_id=j.id)"""
-            )
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
+app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+@app.get("/about", response_class=HTMLResponse)
+def about_page():
+    return (ROOT / "static" / "about.html").read_text(encoding="utf-8")
+
+@app.get("/services", response_class=HTMLResponse)
+def services_page():
+    return (ROOT / "static" / "career-areas.html").read_text(encoding="utf-8")
+
+@app.get("/how-we-work", response_class=HTMLResponse)
+def process_page():
+    return (ROOT / "static" / "how-we-work.html").read_text(encoding="utf-8")
+
+@app.get("/present-future", response_class=HTMLResponse)
+def present_future_page():
+    return (ROOT / "static" / "present-future.html").read_text(encoding="utf-8")
+
+@app.get("/job-requirements", response_class=HTMLResponse)
+def job_requirements_page():
+    """Public candidate-facing job requirements and resume matching page."""
+    return (ROOT / "static" / "present-future.html").read_text(encoding="utf-8")
+
+@app.get("/contact", response_class=HTMLResponse)
+def contact_page():
+    return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+@app.get("/careers", response_class=HTMLResponse)
+def recruitment_careers_page():
+    return (ROOT / "static" / "careers.html").read_text(encoding="utf-8")
+
+@app.get("/apply", response_class=HTMLResponse)
+def recruitment_apply_page():
+    return (ROOT / "static" / "apply.html").read_text(encoding="utf-8")
+
+@app.get("/recruiterworkspace", response_class=HTMLResponse)
+def recruiter_workspace_page():
+    """Recruiter workspace at the branded public-facing path."""
+    return (ROOT / "static" / "recruiter.html").read_text(encoding="utf-8")
+
+@app.get("/recruiter", include_in_schema=False)
+def recruiter_dashboard_legacy_redirect():
+    """Keep the previous recruiter URL working."""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url="/recruiterworkspace", status_code=308)
+
+@app.get("/application", response_class=HTMLResponse)
+def recruiter_application_detail_page():
+    """Dedicated recruiter-only applicant detail shell; API data remains authenticated."""
+    return (ROOT / "static" / "applicant-detail.html").read_text(encoding="utf-8")
+
+@app.get("/candidate-details", response_class=HTMLResponse)
+def candidate_details_page():
+    return (ROOT / "static" / "candidate-details.html").read_text(encoding="utf-8")
+
+@app.get("/candidate-report", response_class=HTMLResponse)
+def candidate_report_page():
+    return (ROOT / "static" / "candidate-report.html").read_text(encoding="utf-8")
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_page():
+    return (ROOT / "static" / "privacy.html").read_text(encoding="utf-8")
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+@app.head("/")
+def home_health_probe():
+    return Response(status_code=200)
+
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "service": "Tech Talent USA",
+        "database": "postgres" if POOL is not None else "sqlite_preview_store",
+    }
+
+def deliver_notification(payload: dict):
+    """Send candidate profile notification through Resend, attaching an uploaded resume."""
+    import html
+    import json
+    from datetime import datetime, timezone
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    api_key = os.getenv("RESEND_API_KEY")
+    recipient = os.getenv("CONTACT_EMAIL", "info@techtalentusa.com").strip()
+    if not api_key:
+        logger.error("Candidate notification skipped: RESEND_API_KEY is not configured")
         return
-    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    with connect() as conn:
-        conn.executescript(SCHEMA)
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)").fetchall()}
-        if "resume_text" not in columns:
-            conn.execute("ALTER TABLE applications ADD COLUMN resume_text TEXT NOT NULL DEFAULT ''")
-        for table in ("jobs", "job_versions"):
-            existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-            for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
-                if column not in existing:
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
-            conn.execute(f"UPDATE {table} SET work_arrangement='Onsite / Hybrid (as per client requirement)' WHERE work_arrangement=''")
-            conn.execute(f"UPDATE {table} SET employment_type='W2 Only' WHERE employment_type=''")
-            conn.execute(f"UPDATE {table} SET work_authorization='Must be eligible to work on W2' WHERE work_authorization=''")
-        conn.execute(
-            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,created_by,created_at)
-               SELECT j.id,1,j.title,j.location,j.description,j.skills,j.created_by,j.created_at
-               FROM jobs j WHERE NOT EXISTS
-               (SELECT 1 FROM job_versions v WHERE v.job_id=j.id)"""
+
+    labels = [
+        ("name", "Candidate Name"),
+        ("email", "Email Address"),
+        ("phone", "Phone Number"),
+        ("whatsapp_number", "WhatsApp Number"),
+        ("experience", "Years of Experience"),
+        ("location", "Current Location"),
+        ("skills", "Key Skills"),
+        ("resume_filename", "Resume"),
+        ("message", "Additional Details"),
+    ]
+    rows = []
+    text_lines = ["TECH TALENT USA", "NEW CANDIDATE PROFILE", ""]
+    for key, label in labels:
+        value = str(payload.get(key) or "Not provided")
+        text_lines.append(f"{label}: {value}")
+        rows.append(
+            '<tr><td style="padding:12px 14px;border-bottom:1px solid #e8edf3;color:#526174;font-size:13px;font-weight:600;width:36%;vertical-align:top;">'
+            + html.escape(label) +
+            '</td><td style="padding:12px 14px;border-bottom:1px solid #e8edf3;color:#172033;font-size:14px;vertical-align:top;">'
+            + html.escape(value).replace("\n", "<br>") +
+            '</td></tr>'
         )
 
-def now_iso():
-    return datetime.now(timezone.utc).isoformat()
+    submitted_at = datetime.now(timezone.utc).strftime("%d %b %Y, %I:%M %p UTC")
+    safe_name = html.escape(str(payload.get("name") or "Candidate"))
+    html_body = f"""<!doctype html>
+<html><body style="margin:0;padding:24px;background:#f3f6fa;font-family:Arial,Helvetica,sans-serif;color:#172033;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:680px;margin:0 auto;background:#fff;border:1px solid #e5eaf1;border-radius:12px;overflow:hidden;">
+<tr><td style="padding:26px 30px;background:#10243a;color:#fff;"><div style="font-size:12px;letter-spacing:2px;font-weight:700;color:#b9d4f2;">TECH TALENT USA</div><div style="font-size:24px;font-weight:700;margin-top:9px;">New Candidate Profile</div><div style="font-size:13px;color:#d4dfeb;margin-top:7px;">A candidate has submitted their profile through your website.</div></td></tr>
+<tr><td style="padding:24px 30px 10px;"><div style="font-size:17px;font-weight:700;color:#10243a;">{safe_name}</div><div style="font-size:12px;color:#64748b;margin-top:6px;">Received: {html.escape(submitted_at)}</div></td></tr>
+<tr><td style="padding:18px 30px 28px;"><div style="font-size:15px;font-weight:700;color:#10243a;margin-bottom:10px;">Candidate details</div>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border:1px solid #e8edf3;border-radius:8px;border-collapse:separate;border-spacing:0;">{''.join(rows)}</table>
+<p style="font-size:12px;line-height:1.6;color:#7b8797;margin:20px 0 0;">This is an automated candidate registration notification from the Tech Talent USA website.</p></td></tr>
+<tr><td style="padding:16px 30px;background:#f6f8fb;border-top:1px solid #e8edf3;font-size:11px;color:#7b8797;">Tech Talent USA · Candidate Profile Notification</td></tr></table></body></html>"""
 
-def hash_secret(secret: str) -> str:
-    salt = secrets.token_bytes(16)
-    derived = hashlib.pbkdf2_hmac("sha256", secret.encode(), salt, 310000)
-    return salt.hex() + "$" + derived.hex()
+    # Always notify the official Tech Talent USA inbox, while preserving
+    # the existing primary and secondary admin notification recipients.
+    internal_recipient = os.getenv("INTERNAL_NOTIFICATION_EMAIL", "pardhasaradhiganta02@gmail.com").strip()
+    recipients = []
+    for address in (recipient, "info@techtalentusa.com", internal_recipient):
+        if address and address.lower() not in {item.lower() for item in recipients}:
+            recipients.append(address)
+    body = {
+        "from": os.getenv("RESEND_FROM", "Tech Talent USA <onboarding@resend.dev>"),
+        "to": recipients,
+        "subject": f"New candidate profile: {payload.get('name', 'Website submission')}",
+        "text": "\n".join(text_lines),
+        "html": html_body,
+    }
+    if payload.get("email"):
+        body["reply_to"] = payload["email"]
+    if payload.get("resume_content_base64") and payload.get("resume_filename"):
+        body["attachments"] = [{
+            "filename": payload["resume_filename"],
+            "content": payload["resume_content_base64"],
+        }]
 
-def verify_secret(secret: str, encoded: str) -> bool:
+    request = Request(
+        "https://api.resend.com/emails",
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "TechTalentUSA/1.0",
+        },
+        method="POST",
+    )
     try:
-        salt_hex, digest_hex = encoded.split("$", 1)
-        candidate = hashlib.pbkdf2_hmac("sha256", secret.encode(), bytes.fromhex(salt_hex), 310000)
-        return hmac.compare_digest(candidate.hex(), digest_hex)
-    except (ValueError, TypeError):
-        return False
-
-def token_digest(token: str) -> str:
-    if not TOKEN_PEPPER or len(TOKEN_PEPPER) < 32:
-        raise RuntimeError("RECRUITMENT_TOKEN_PEPPER must be configured with at least 32 characters.")
-    return hmac.new(TOKEN_PEPPER.encode(), token.encode(), hashlib.sha256).hexdigest()
-
-def require_recruiter(authorization: Optional[str] = Header(default=None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Recruiter authentication required.")
-    token = authorization[7:].strip()
-    with connect() as conn:
-        row = conn.execute(
-            """SELECT r.id, r.email, r.role FROM recruiter_sessions s
-               JOIN recruiters r ON r.id=s.recruiter_id
-               WHERE s.token_hash=? AND s.expires_at>?""",
-            (token_digest(token), now_iso()),
-        ).fetchone()
-    if not row:
-        raise HTTPException(status_code=401, detail="Session is invalid or expired.")
-    return dict(row)
-
-class JobUpdate(BaseModel):
-    title: str = Field(min_length=3, max_length=160)
-    location: str = Field(default="", max_length=160)
-    description: str = Field(min_length=20, max_length=12000)
-    skills: list[str] = Field(min_length=1, max_length=80)
-    work_arrangement: str = Field(default="Onsite / Hybrid (as per client requirement)", max_length=160)
-    employment_type: str = Field(default="W2 Only", max_length=120)
-    work_authorization: str = Field(default="Must be eligible to work on W2", max_length=240)
-    experience: str = Field(default="", max_length=160)
-
-
-class RecruiterSetup(BaseModel):
-    email: str = Field(min_length=5, max_length=254)
-    password: str = Field(min_length=12, max_length=200)
-    setup_key: str = Field(min_length=16, max_length=200)
-
-class RecruiterLogin(BaseModel):
-    email: str
-    password: str
-
-class RecruiterRecovery(BaseModel):
-    email: str = Field(min_length=5, max_length=254)
-    password: str = Field(min_length=12, max_length=200)
-    recovery_key: str = Field(min_length=24, max_length=200)
-
-class JobInput(BaseModel):
-    title: str = Field(min_length=3, max_length=160)
-    location: str = Field(default="", max_length=160)
-    description: str = Field(min_length=20, max_length=12000)
-    skills: list[str] = Field(min_length=1, max_length=80)
-    work_arrangement: str = Field(default="Onsite / Hybrid (as per client requirement)", max_length=160)
-    employment_type: str = Field(default="W2 Only", max_length=120)
-    work_authorization: str = Field(default="Must be eligible to work on W2", max_length=240)
-    experience: str = Field(default="", max_length=160)
-
-@router.post("/setup")
-def setup_first_recruiter(payload: RecruiterSetup):
-    expected = os.getenv("RECRUITMENT_SETUP_KEY")
-    if not expected or not hmac.compare_digest(payload.setup_key, expected):
-        raise HTTPException(status_code=403, detail="Recruiter setup is not enabled.")
-    with connect() as conn:
-        count = conn.execute("SELECT COUNT(*) FROM recruiters").fetchone()[0]
-        if count:
-            raise HTTPException(status_code=409, detail="Initial recruiter has already been created.")
-        conn.execute(
-            "INSERT INTO recruiters(email,password_hash,role,created_at) VALUES(?,?,?,?)",
-            (payload.email.lower().strip(), hash_secret(payload.password), "admin", now_iso()),
-        )
-    return {"success": True, "message": "Initial recruiter account created."}
-
-@router.post("/recover")
-def recover_recruiter_password(payload: RecruiterRecovery):
-    expected = os.getenv("RECRUITMENT_RECOVERY_KEY")
-    if not expected or not hmac.compare_digest(payload.recovery_key, expected):
-        raise HTTPException(status_code=403, detail="Account recovery is not enabled or the recovery key is invalid.")
-    email = payload.email.lower().strip()
-    with connect() as conn:
-        row = conn.execute("SELECT id FROM recruiters WHERE email=?", (email,)).fetchone()
-        if not row:
-            # Do not disclose whether an account exists.
-            return {"success": True, "message": "If the account exists, its password has been updated."}
-        conn.execute("UPDATE recruiters SET password_hash=? WHERE id=?",
-                     (hash_secret(payload.password), row["id"]))
-        # Force every active session for this account to sign in again.
-        conn.execute("DELETE FROM recruiter_sessions WHERE recruiter_id=?", (row["id"],))
-    return {"success": True, "message": "Password updated. Please sign in with the new password."}
-
-@router.post("/login")
-def recruiter_login(payload: RecruiterLogin, request: Request):
-    ip = request.client.host if request.client else "unknown"
-    now = datetime.now(timezone.utc).timestamp()
-    attempts = [stamp for stamp in LOGIN_ATTEMPTS.get(ip, []) if now - stamp < 600]
-    if len(attempts) >= 8:
-        raise HTTPException(status_code=429, detail="Too many sign-in attempts. Please wait 10 minutes.")
-    attempts.append(now)
-    LOGIN_ATTEMPTS[ip] = attempts
-    with connect() as conn:
-        row = conn.execute("SELECT * FROM recruiters WHERE email=?", (payload.email.lower().strip(),)).fetchone()
-        if not row or not verify_secret(payload.password, row["password_hash"]):
-            raise HTTPException(status_code=401, detail="Invalid email or password.")
-        LOGIN_ATTEMPTS.pop(ip, None)
-        token = secrets.token_urlsafe(40)
-        expires = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
-        conn.execute("INSERT INTO recruiter_sessions(token_hash,recruiter_id,expires_at) VALUES(?,?,?)",
-                     (token_digest(token), row["id"], expires))
-    return {"access_token": token, "token_type": "bearer", "expires_at": expires}
-
-@router.post("/logout")
-def recruiter_logout(user=Depends(require_recruiter), authorization: str = Header(...)):
-    token = authorization[7:].strip()
-    with connect() as conn:
-        conn.execute("DELETE FROM recruiter_sessions WHERE token_hash=?", (token_digest(token),))
-    return {"success": True}
-
-@router.post("/jobs/parse")
-async def parse_job_description(
-    jd_file: UploadFile = File(...),
-    user=Depends(require_recruiter),
-):
-    """Extract text from an uploaded JD so the recruiter can review it before publishing."""
-    filename = Path(jd_file.filename or "").name
-    suffix = Path(filename).suffix.lower()
-    if suffix not in {".pdf", ".docx"}:
-        raise HTTPException(status_code=400, detail="Job description must be PDF or DOCX.")
-    data = await jd_file.read(5 * 1024 * 1024 + 1)
-    if len(data) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Job description must be 5 MB or smaller.")
-    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
-    if not valid:
-        raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
-    if suffix == ".docx":
-        import io, zipfile
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                names = set(archive.namelist())
-                if "[Content_Types].xml" not in names or "word/document.xml" not in names:
-                    raise ValueError("Invalid DOCX package")
-                if len(names) > 2000 or sum(info.file_size for info in archive.infolist()) > 25 * 1024 * 1024:
-                    raise ValueError("DOCX package exceeds safety limits")
-        except (zipfile.BadZipFile, ValueError):
-            raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
-    from matching import extract_resume_text, suggest_jd_skills
-    try:
-        extracted = extract_resume_text(filename, data)
+        with urlopen(request, timeout=20) as response:
+            result = json.loads(response.read().decode("utf-8"))
+            logger.info("Resend accepted candidate profile notification; message_id=%s", result.get("id"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        logger.error("Resend rejected candidate notification: status=%s response=%s", exc.code, detail)
+    except (URLError, TimeoutError, OSError):
+        logger.exception("Resend HTTPS request failed while sending candidate notification")
     except Exception:
-        raise HTTPException(status_code=400, detail="Could not read this job description. Try another PDF or DOCX file.")
-    if len(extracted.strip()) < 20:
-        raise HTTPException(status_code=422, detail="No readable job description text was found. Please use a text-based PDF or DOCX.")
-    return {"filename": filename, "extracted_text": extracted,
-            "suggested_skills": suggest_jd_skills(extracted),
-            "message": "JD text extracted. Review the title, suggested skills and description before creating the draft."}
+        logger.exception("Unexpected error while sending candidate notification")
 
-
-@router.post("/jobs", status_code=201)
-def create_job(payload: JobInput, user=Depends(require_recruiter)):
-    timestamp = now_iso()
-    import json
-    with connect() as conn:
-        cur = conn.execute(
-            """INSERT INTO jobs(title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,status,created_by,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-            (payload.title.strip(), payload.location.strip(), payload.description.strip(), json.dumps([s.strip() for s in payload.skills if s.strip()]),
-             payload.work_arrangement.strip(), payload.employment_type.strip(), payload.work_authorization.strip(), payload.experience.strip(),
-             "draft", user["id"], timestamp, timestamp),
+    # Send a separate acknowledgement to the candidate after their profile
+    # has been successfully stored. A failure here must not affect the admin
+    # notification or the successful form submission response.
+    candidate_email = str(payload.get("email") or "").strip()
+    if candidate_email:
+        candidate_name = html.escape(str(payload.get("name") or "there"))
+        candidate_text = (
+            f"Hi {payload.get('name') or 'there'},\n\n"
+            "Thank you for submitting your profile to Tech Talent USA. "
+            "We have successfully received your information"
+            + (f" and your resume ({payload['resume_filename']})" if payload.get("resume_filename") else "")
+            + ".\n\n"
+            "Our recruiting team will review your profile and contact you if "
+            "there is a suitable opportunity or if we need additional information. "
+            "Please keep an eye on your inbox.\n\n"
+            "Thank you,\nTech Talent USA Recruiting Team\n"
+            "info@techtalentusa.com\nhttps://techtalentusa.com"
         )
-        job_id = cur.fetchone()["id"]
-        encoded_skills = json.dumps([s.strip() for s in payload.skills if s.strip()])
-        conn.execute(
-            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,created_by,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (job_id, 1, payload.title.strip(), payload.location.strip(), payload.description.strip(), encoded_skills,
-             payload.work_arrangement.strip(), payload.employment_type.strip(), payload.work_authorization.strip(), payload.experience.strip(), user["id"], timestamp),
+        candidate_html = f"""<!doctype html>
+<html><body style="margin:0;padding:24px;background:#f3f6fa;font-family:Arial,Helvetica,sans-serif;color:#172033;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e5eaf1;border-radius:12px;overflow:hidden;">
+<tr><td style="padding:28px 30px;background:#10243a;color:#fff;"><div style="font-size:12px;letter-spacing:2px;font-weight:700;color:#b9d4f2;">TECH TALENT USA</div><div style="font-size:24px;font-weight:700;margin-top:10px;">Thank you for registering!</div></td></tr>
+<tr><td style="padding:28px 30px;"><p style="font-size:16px;">Hi {candidate_name},</p>
+<p style="font-size:14px;line-height:1.7;color:#465568;">Thank you for submitting your profile to <strong>Tech Talent USA</strong>. We have successfully received your information{ " and your resume" if payload.get("resume_filename") else "" }.</p>
+<p style="font-size:14px;line-height:1.7;color:#465568;">Our recruiting team will review your profile and contact you if there is a suitable opportunity or if we need any additional information.</p>
+<p style="font-size:14px;line-height:1.7;color:#465568;">Please keep an eye on your inbox. We appreciate your interest in Tech Talent USA.</p>
+<p style="font-size:14px;line-height:1.7;color:#465568;margin-top:26px;">Best regards,<br><strong>Tech Talent USA Recruiting Team</strong><br><a href="mailto:info@techtalentusa.com" style="color:#1769aa;">info@techtalentusa.com</a><br><a href="https://techtalentusa.com" style="color:#1769aa;">techtalentusa.com</a></p></td></tr>
+<tr><td style="padding:16px 30px;background:#f6f8fb;border-top:1px solid #e8edf3;font-size:11px;color:#7b8797;">This is an automated confirmation that your profile was received. Please do not reply with sensitive personal information.</td></tr>
+</table></body></html>"""
+        candidate_body = {
+            "from": os.getenv("RESEND_FROM", "Tech Talent USA <notifications@send.techtalentusa.com>"),
+            "to": [candidate_email],
+            "subject": "Thank you for registering with Tech Talent USA",
+            "text": candidate_text,
+            "html": candidate_html,
+        }
+        candidate_request = Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(candidate_body).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "TechTalentUSA/1.0",
+            },
+            method="POST",
         )
-        conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-                     (user["id"], "job.created", "job", job_id, timestamp))
-    return {"id": job_id, "status": "draft", "version": 1}
-
-@router.put("/jobs/{job_id}")
-def update_job(job_id: int, payload: JobUpdate, user=Depends(require_recruiter)):
-    import json
-    skills = [s.strip() for s in payload.skills if s.strip()]
-    if not skills:
-        raise HTTPException(status_code=422, detail="At least one required skill is needed.")
-    timestamp = now_iso()
-    with connect() as conn:
-        current = conn.execute(
-            "SELECT id FROM jobs WHERE id=? AND created_by=?", (job_id, user["id"])
-        ).fetchone()
-        if not current:
-            raise HTTPException(status_code=404, detail="Job not found.")
-        version = conn.execute(
-            "SELECT COALESCE(MAX(version_number),0)+1 AS next_version FROM job_versions WHERE job_id=?",
-            (job_id,),
-        ).fetchone()["next_version"]
-        encoded_skills = json.dumps(skills)
-        conn.execute(
-            """UPDATE jobs SET title=?,location=?,description=?,skills=?,work_arrangement=?,employment_type=?,work_authorization=?,experience=?,updated_at=?
-               WHERE id=? AND created_by=?""",
-            (payload.title.strip(), payload.location.strip(), payload.description.strip(), encoded_skills,
-             payload.work_arrangement.strip(), payload.employment_type.strip(), payload.work_authorization.strip(), payload.experience.strip(), timestamp, job_id, user["id"]),
-        )
-        conn.execute(
-            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,created_by,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (job_id, version, payload.title.strip(), payload.location.strip(), payload.description.strip(), encoded_skills,
-             payload.work_arrangement.strip(), payload.employment_type.strip(), payload.work_authorization.strip(), payload.experience.strip(), user["id"], timestamp),
-        )
-        conn.execute(
-            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-            (user["id"], "job.updated.version:" + str(version), "job", job_id, timestamp),
-        )
-    return {"success": True, "job_id": job_id, "version": version}
+        try:
+            with urlopen(candidate_request, timeout=20) as response:
+                candidate_result = json.loads(response.read().decode("utf-8"))
+                logger.info(
+                    "Resend accepted candidate confirmation; message_id=%s",
+                    candidate_result.get("id"),
+                )
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            logger.error(
+                "Resend rejected candidate confirmation: status=%s response=%s",
+                exc.code,
+                detail,
+            )
+        except (URLError, TimeoutError, OSError):
+            logger.exception("Resend HTTPS request failed while sending candidate confirmation")
+        except Exception:
+            logger.exception("Unexpected error while sending candidate confirmation")
 
 
-@router.post("/jobs/{job_id}/duplicate", status_code=201)
-def duplicate_job(job_id: int, user=Depends(require_recruiter)):
-    import json
-    timestamp = now_iso()
-    with connect() as conn:
-        source = conn.execute(
-            "SELECT title,location,description,skills,work_arrangement,employment_type,work_authorization,experience FROM jobs WHERE id=? AND created_by=?",
-            (job_id, user["id"]),
-        ).fetchone()
-        if not source:
-            raise HTTPException(status_code=404, detail="Job not found.")
-        title = (source["title"] + " (Copy)")[:160]
-        cur = conn.execute(
-            """INSERT INTO jobs(title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,status,created_by,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-            (title, source["location"], source["description"], source["skills"], source["work_arrangement"], source["employment_type"], source["work_authorization"], source["experience"],
-             "draft", user["id"], timestamp, timestamp),
-        )
-        new_id = cur.fetchone()["id"]
-        conn.execute(
-            """INSERT INTO job_versions(job_id,version_number,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,created_by,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (new_id, 1, title, source["location"], source["description"], source["skills"], source["work_arrangement"], source["employment_type"], source["work_authorization"], source["experience"], user["id"], timestamp),
-        )
-        conn.execute(
-            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-            (user["id"], "job.duplicated", "job", new_id, timestamp),
-        )
-    return {"id": new_id, "status": "draft", "version": 1}
 
-
-@router.post("/jobs/{job_id}/lifecycle")
-def update_job_lifecycle(job_id: int, status: str = Form(...), user=Depends(require_recruiter)):
-    allowed = {"paused", "closed", "archived"}
-    if status not in allowed:
-        raise HTTPException(status_code=422, detail="Status must be paused, closed, or archived.")
-    timestamp = now_iso()
-    with connect() as conn:
-        cur = conn.execute(
-            "UPDATE jobs SET status=?,updated_at=? WHERE id=? AND created_by=?",
-            (status, timestamp, job_id, user["id"]),
-        )
-        if cur.rowcount != 1:
-            raise HTTPException(status_code=404, detail="Job not found.")
-        conn.execute(
-            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-            (user["id"], "job.lifecycle:" + status, "job", job_id, timestamp),
-        )
-    return {"success": True, "status": status}
-
-
-@router.get("/recruiter/jobs/{job_id}/versions")
-def recruiter_job_versions(job_id: int, user=Depends(require_recruiter)):
-    import json
-    with connect() as conn:
-        rows = conn.execute(
-            """SELECT v.version_number,v.title,v.location,v.description,v.skills,v.work_arrangement,v.employment_type,v.work_authorization,v.experience,v.created_at
-               FROM job_versions v JOIN jobs j ON j.id=v.job_id
-               WHERE v.job_id=? AND j.created_by=? ORDER BY v.version_number DESC""",
-            (job_id, user["id"]),
-        ).fetchall()
-    if not rows:
-        with connect() as conn:
-            owned = conn.execute("SELECT id FROM jobs WHERE id=? AND created_by=?", (job_id, user["id"])).fetchone()
-        if not owned:
-            raise HTTPException(status_code=404, detail="Job not found.")
-    return [{**dict(row), "skills": json.loads(row["skills"])} for row in rows]
-
-
-@router.post("/jobs/{job_id}/publish")
-def publish_job(job_id: int, user=Depends(require_recruiter)):
-    with connect() as conn:
-        cur = conn.execute("UPDATE jobs SET status='published',updated_at=? WHERE id=? AND created_by=?",
-                           (now_iso(), job_id, user["id"]))
-        if cur.rowcount != 1:
-            raise HTTPException(status_code=404, detail="Job not found.")
-        conn.execute("INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-                     (user["id"], "job.published", "job", job_id, now_iso()))
-    return {"success": True, "status": "published"}
-
-@router.get("/jobs")
-def public_jobs():
-    with connect() as conn:
-        rows = conn.execute("SELECT id,title,location,description,skills,work_arrangement,employment_type,work_authorization,experience,created_at FROM jobs WHERE status='published' ORDER BY created_at DESC").fetchall()
-    import json
-    return [{"id": r["id"], "title": r["title"], "location": r["location"],
-             "description": r["description"], "skills": json.loads(r["skills"]),
-             "work_arrangement": r["work_arrangement"], "employment_type": r["employment_type"],
-             "work_authorization": r["work_authorization"], "experience": r["experience"],
-             "created_at": r["created_at"]} for r in rows]
-
-@router.post("/jobs/{job_id}/applications", status_code=201)
-async def apply_to_job(
+@app.post("/api/enquiries", status_code=201)
+async def submit_enquiry(
     request: Request,
-    job_id: int,
+    background_tasks: BackgroundTasks,
     name: str = Form(..., min_length=2, max_length=120),
-    email: str = Form(..., min_length=5, max_length=254),
-    phone: str = Form("", max_length=30),
+    email: str = Form(..., max_length=254),
+    phone: str = Form(..., min_length=7, max_length=30),
+    whatsapp_number: str = Form("", max_length=30),
+    experience: str = Form("", max_length=80),
+    location: str = Form("", max_length=160),
+    skills: str = Form(..., min_length=2, max_length=1000),
+    message: str = Form("", max_length=3000),
     consent: bool = Form(False),
     website: str = Form("", max_length=300),
-    resume: UploadFile = File(...),
+    resume: Optional[UploadFile] = File(None),
 ):
-    """Accept a validated resume and atomically persist its application and private report token."""
+    import base64
+    import re
+
     if website.strip():
         raise HTTPException(status_code=400, detail="Unable to process this submission.")
     if not consent:
-        raise HTTPException(status_code=422, detail="Consent is required.")
-    email = email.strip().lower()
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
-        raise HTTPException(status_code=422, detail="Please enter a valid email address.")
-    candidate_name = name.strip()
-    if len(candidate_name) < 2:
-        raise HTTPException(status_code=422, detail="Please enter your full name.")
-
-    filename = Path(resume.filename or "").name
-    suffix = Path(filename).suffix.lower()
-    filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename).strip(" .")[:180] or ("resume" + suffix)
-    if suffix not in {".pdf", ".docx"}:
-        raise HTTPException(status_code=400, detail="Resume must be PDF or DOCX.")
-    data = await resume.read(MAX_RESUME_BYTES + 1)
-    if len(data) > MAX_RESUME_BYTES:
-        raise HTTPException(status_code=413, detail="Resume must be 5 MB or smaller.")
-    if not data:
-        raise HTTPException(status_code=400, detail="The uploaded resume is empty.")
-    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
-    if not valid:
-        raise HTTPException(status_code=400, detail="File signature does not match the selected document type.")
-    if suffix == ".docx":
-        import io, zipfile
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                infos = archive.infolist()
-                names = {info.filename for info in infos}
-                expanded_size = sum(info.file_size for info in infos)
-                suspicious_ratio = any(
-                    info.file_size > 1024 * 1024 and
-                    info.file_size / max(info.compress_size, 1) > 1000
-                    for info in infos
-                )
-                if ("[Content_Types].xml" not in names or "word/document.xml" not in names
-                    or len(infos) > 2000 or expanded_size > 25 * 1024 * 1024
-                    or suspicious_ratio or any(info.flag_bits & 0x1 for info in infos)):
-                    raise ValueError("Invalid or unsafe DOCX package")
-                if archive.testzip() is not None:
-                    raise ValueError("Corrupt DOCX package")
-        except (zipfile.BadZipFile, ValueError, OSError):
-            raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
-
+        raise HTTPException(status_code=422, detail="Please confirm the privacy notice before submitting.")
     client_ip = request.client.host if request.client else "unknown"
-    now = datetime.now(timezone.utc).timestamp()
-    attempts = [stamp for stamp in APPLICATION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
-    if len(attempts) >= 5:
-        raise HTTPException(status_code=429, detail="Too many applications. Please wait a few minutes and try again.")
+    now = __import__("time").time()
+    recent = [stamp for stamp in SUBMISSION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
+    if len(recent) >= 5:
+        raise HTTPException(status_code=429, detail="Too many submissions. Please wait a few minutes and try again.")
+    recent.append(now)
+    SUBMISSION_ATTEMPTS[client_ip] = recent
+    if len(SUBMISSION_ATTEMPTS) > 2000:
+        SUBMISSION_ATTEMPTS.clear()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
+        raise HTTPException(status_code=422, detail="Please enter a valid email address.")
 
-    with connect() as conn:
-        job = conn.execute(
-            "SELECT id,skills FROM jobs WHERE id=? AND status='published'", (job_id,)
-        ).fetchone()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found.")
+    resume_bytes = None
+    resume_filename = ""
+    resume_content_type = ""
+    if resume and resume.filename:
+        resume_filename = Path(resume.filename).name
+        extension = Path(resume_filename).suffix.lower()
+        if extension not in {".pdf", ".docx"}:
+            raise HTTPException(status_code=400, detail="Resume must be a PDF or DOCX file.")
+        resume_bytes = await resume.read(5 * 1024 * 1024 + 1)
+        if len(resume_bytes) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Resume file must be 5 MB or smaller.")
+        if extension == ".pdf":
+            if not resume_bytes.startswith(b"%PDF-"):
+                raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid PDF.")
+            resume_content_type = "application/pdf"
+        else:
+            if not resume_bytes.startswith(b"PK\x03\x04"):
+                raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid DOCX document.")
+            resume_content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
-    import json
-    from matching import extract_resume_text, score_resume
-    try:
-        resume_text = extract_resume_text(filename, data)
-        if not resume_text.strip():
-            raise ValueError("No selectable text found")
-        match_result = score_resume(resume_text, json.loads(job["skills"]))
-        app_status = "analyzed"
-    except Exception:
-        resume_text = ""
-        match_result = {
-            "engine": "deterministic-keyword-v1", "score": None, "skills": [],
-            "limitations": ["Parsing failed or no selectable text was found. Manual review is required."]
-        }
-        app_status = "needs_manual_review"
-
-    # Generate and validate the report digest before writing anything, so a missing
-    # pepper cannot leave an application without its private report credential.
-    report_token = secrets.token_urlsafe(36)
-    report_digest = token_digest(report_token)
-    timestamp = now_iso()
-    expires = (datetime.now(timezone.utc) + timedelta(hours=REPORT_TTL_HOURS)).isoformat()
-    digest = hashlib.sha256(data).hexdigest()
-    attempts.append(now)
-    APPLICATION_ATTEMPTS[client_ip] = attempts
-    if len(APPLICATION_ATTEMPTS) > 2000:
-        APPLICATION_ATTEMPTS.clear()
-
-    with connect() as conn:
-        cur = conn.execute(
-            """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,
-                       consent_at,status,resume_text,match_score,match_details,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-            (job_id, candidate_name, email, phone.strip(), filename, data, digest,
-             timestamp, app_status, resume_text, match_result.get("score"),
-             json.dumps(match_result), timestamp),
-        )
-        app_id = cur.fetchone()["id"]
-        conn.execute(
-            "INSERT INTO candidate_report_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
-            (report_digest, app_id, expires),
-        )
-    return {
-        "success": True, "application_id": app_id, "report_token": report_token,
-        "report_expires_at": expires,
-        "message": "Application received. Keep your private report link safe."
+    values = {
+        "name": name.strip(),
+        "email": email.strip(),
+        "phone": phone.strip(),
+        "whatsapp_number": whatsapp_number.strip(),
+        "experience": experience.strip(),
+        "location": location.strip(),
+        "skills": skills.strip(),
+        "message": message.strip(),
+        "resume_filename": resume_filename,
+        "consent": consent,
     }
 
-@router.get("/candidate-report/{token}")
-def candidate_report(token: str):
-    with connect() as conn:
-        row = conn.execute(
-            """SELECT a.id,a.name,a.status,a.match_score,a.match_details,t.expires_at,t.revoked_at
-               FROM candidate_report_tokens t JOIN applications a ON a.id=t.application_id
-               WHERE t.token_hash=?""", (token_digest(token),)
-        ).fetchone()
-    if not row or row["revoked_at"] or row["expires_at"] <= now_iso():
-        raise HTTPException(status_code=404, detail="This private report link is invalid or expired.")
-    import json
-    details = json.loads(row["match_details"]) if row["match_details"] else None
-    return {"candidate_name": row["name"], "application_status": row["status"],
-            "match_score": row["match_score"], "matching_details": details,
-            "notice": "Resume-based matching is an advisory aid. A skill not identified in a resume is not proof that the candidate lacks it."}
-
-@router.get("/recruiter/applications")
-def recruiter_applications(user=Depends(require_recruiter)):
-    with connect() as conn:
-        rows = conn.execute(
-            """SELECT a.id,a.job_id,a.name,a.email,a.status,a.match_score,a.created_at,j.title
-               FROM applications a JOIN jobs j ON j.id=a.job_id
-               WHERE j.created_by=? ORDER BY a.created_at DESC""", (user["id"],)
-        ).fetchall()
-    return [dict(r) for r in rows]
-
-
-@router.get("/recruiter/applications/export.csv")
-def export_recruiter_applications(job_id: Optional[int] = None, user=Depends(require_recruiter)):
-    """Export all applications owned by this recruiter as a spreadsheet-friendly CSV."""
-    import csv
-    import io
-    from fastapi.responses import StreamingResponse
-    with connect() as conn:
-        rows = conn.execute(
-            """SELECT a.id AS application_id,a.name,a.email,a.phone,a.status,a.created_at,
-                      a.resume_name,a.match_score,j.id AS job_id,j.title AS job_title,
-                      j.location AS job_location,j.work_arrangement,j.employment_type,
-                      j.work_authorization,j.experience,j.skills
-               FROM applications a JOIN jobs j ON j.id=a.job_id
-               WHERE j.created_by=? AND (? IS NULL OR j.id=?) ORDER BY a.created_at DESC""",
-            (user["id"], job_id, job_id),
-        ).fetchall()
-    output = io.StringIO(newline="")
-    writer = csv.writer(output)
-    writer.writerow(["Application ID","Candidate Name","Email","Phone","Application Status",
-                     "Submitted At (UTC)","Resume File","JD-to-Resume Match Score (%)",
-                     "Job ID","Job Title","Job Location","Work Arrangement","Employment Type",
-                     "Work Authorization","Required Experience","Required Skills"])
-    for row in rows:
-        values = [row["application_id"],row["name"],row["email"],row["phone"],row["status"],
-                  row["created_at"],row["resume_name"],row["match_score"],row["job_id"],
-                  row["job_title"],row["job_location"],row["work_arrangement"],
-                  row["employment_type"],row["work_authorization"],row["experience"],row["skills"]]
-        # Prevent spreadsheet formula injection from user-controlled text fields.
-        writer.writerow([("'" + value) if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value for value in values])
-    output.seek(0)
-    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv; charset=utf-8",
-                             headers={"Content-Disposition": 'attachment; filename="tech-talent-usa-applicants.csv"',
-                                      "Cache-Control":"private, no-store"})
-
-@router.get("/recruiter/applications/{application_id}/resume")
-def recruiter_resume(application_id: int, user=Depends(require_recruiter)):
-    with connect() as conn:
-        row = conn.execute(
-            """SELECT a.resume_name,a.resume_bytes FROM applications a JOIN jobs j ON j.id=a.job_id
-               WHERE a.id=? AND j.created_by=?""", (application_id, user["id"])
-        ).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Application not found.")
-    from fastapi.responses import Response
-    media = "application/pdf" if row["resume_name"].lower().endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    return Response(content=row["resume_bytes"], media_type=media,
-                    headers={"Content-Disposition": f'attachment; filename="{row["resume_name"]}"',
-                             "Cache-Control": "private, no-store"})
-
-@router.get("/health")
-def recruitment_health():
-    return {
-        "status": "ok",
-        "store": "postgresql" if RECRUITMENT_DATABASE_URL else "isolated_local_sqlite",
-        "persistent_storage_configured": bool(RECRUITMENT_DATABASE_URL),
-        "real_candidate_data_enabled": False,
-    }
-
-
-@router.post("/recruiter/applications/{application_id}/analyze")
-def analyze_application(application_id: int, user=Depends(require_recruiter)):
-    """Run or retry deterministic resume parsing/matching for an authorized application."""
-    import json
-    from matching import extract_resume_text, score_resume
-    with connect() as conn:
-        row = conn.execute(
-            """SELECT a.id,a.resume_name,a.resume_bytes,j.skills
-               FROM applications a JOIN jobs j ON j.id=a.job_id
-               WHERE a.id=? AND j.created_by=?""",
-            (application_id, user["id"]),
-        ).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Application not found.")
-    try:
-        text = extract_resume_text(row["resume_name"], row["resume_bytes"])
-        if not text.strip():
-            raise ValueError("No selectable text could be extracted.")
-        result = score_resume(text, json.loads(row["skills"]))
-        status = "analyzed"
-    except Exception:
-        result = {"engine": "deterministic-keyword-v1", "score": None, "skills": [],
-                  "limitations": ["Parsing failed or no selectable text was found. Manual review is required."]}
-        text = ""
-        status = "needs_manual_review"
-    with connect() as conn:
-        conn.execute(
-            "UPDATE applications SET resume_text=?,status=?,match_score=?,match_details=? WHERE id=?",
-            (text, status, result.get("score"), json.dumps(result), application_id),
-        )
-        conn.execute(
-            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-            (user["id"], "application.analyzed", "application", application_id, now_iso()),
-        )
-    return {"application_id": application_id, "status": status, "matching": result}
-
-
-@router.get("/recruiter/jobs")
-def recruiter_jobs(user=Depends(require_recruiter)):
-    import json
-    with connect() as conn:
-        rows = conn.execute(
-            """SELECT j.id,j.title,j.location,j.description,j.skills,j.work_arrangement,j.employment_type,j.work_authorization,j.experience,j.status,j.created_at,
-                      COUNT(a.id) AS applications_count
-               FROM jobs j LEFT JOIN applications a ON a.job_id=j.id
-               WHERE j.created_by=? GROUP BY j.id ORDER BY j.created_at DESC""",
-            (user["id"],),
-        ).fetchall()
-    return [{**dict(r), "skills": json.loads(r["skills"])} for r in rows]
-
-
-@router.get("/recruiter/me")
-def recruiter_me(user=Depends(require_recruiter)):
-    return {"id": user["id"], "email": user["email"], "role": user["role"]}
-
-
-@router.get("/recruiter/applications/{application_id}")
-def recruiter_application_detail(application_id: int, user=Depends(require_recruiter)):
-    import json
-    with connect() as conn:
-        row = conn.execute(
-            """SELECT a.id,a.job_id,a.name,a.email,a.phone,a.status,a.match_score,a.match_details,
-                      a.created_at,a.resume_name,a.resume_text,j.title AS job_title,
-                      j.location AS job_location,j.description AS job_description,j.skills AS required_skills,
-                      j.work_arrangement,j.employment_type,j.work_authorization,j.experience
-               FROM applications a JOIN jobs j ON j.id=a.job_id
-               WHERE a.id=? AND j.created_by=?""",
-            (application_id, user["id"]),
-        ).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Application not found.")
-    result = dict(row)
-    result["matching_details"] = json.loads(result.pop("match_details")) if result.get("match_details") else None
-    resume_text = result.pop("resume_text", "") or ""
-    # ATS readiness is a transparent text/readability checklist, not a vendor ATS score.
-    checks = {
-        "Readable text extracted": len(resume_text.strip()) >= 200,
-        "Contact information detected": bool(re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", resume_text)),
-        "Experience section detected": bool(re.search(r"\b(experience|employment|work history)\b", resume_text, re.I)),
-        "Education section detected": bool(re.search(r"\b(education|academic|university|college)\b", resume_text, re.I)),
-        "Skills section detected": bool(re.search(r"\b(skills|technical skills|technologies)\b", resume_text, re.I)),
-    }
-    result["ats_readiness"] = {"score": round(sum(checks.values()) / len(checks) * 100),
-                               "checks": [{"label": label, "passed": passed} for label, passed in checks.items()],
-                               "notice": "A document-structure/readability checklist only; not a score from an external ATS vendor."}
-    result["required_skills"] = json.loads(result["required_skills"])
-    return result
-
-
-class ApplicationStatusUpdate(BaseModel):
-    status: str = Field(pattern="^(received|reviewed|under_review|shortlisted|rejected|contacted|interview|on_hold|not_selected|hired)$")
-
-
-@router.patch("/recruiter/applications/{application_id}/status")
-def update_application_status(application_id: int, payload: ApplicationStatusUpdate, user=Depends(require_recruiter)):
-    with connect() as conn:
-        cur = conn.execute(
-            """UPDATE applications SET status=? WHERE id=? AND job_id IN
-               (SELECT id FROM jobs WHERE created_by=?)""",
-            (payload.status, application_id, user["id"]),
-        )
-        if cur.rowcount != 1:
-            raise HTTPException(status_code=404, detail="Application not found.")
-        conn.execute(
-            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-            (user["id"], "application.status_changed:" + payload.status, "application", application_id, now_iso()),
-        )
-    return {"success": True, "status": payload.status}
-
-
-@router.post("/recruiter/applications/{application_id}/report/revoke")
-def revoke_candidate_report(application_id: int, user=Depends(require_recruiter)):
-    with connect() as conn:
-        owned = conn.execute(
-            """SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id
-               WHERE a.id=? AND j.created_by=?""",
-            (application_id, user["id"]),
-        ).fetchone()
-        if not owned:
-            raise HTTPException(status_code=404, detail="Application not found.")
-        conn.execute(
-            "UPDATE candidate_report_tokens SET revoked_at=? WHERE application_id=? AND revoked_at IS NULL",
-            (now_iso(), application_id),
-        )
-        conn.execute(
-            "INSERT INTO recruitment_audit(recruiter_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
-            (user["id"], "candidate_report.revoked", "application", application_id, now_iso()),
-        )
-    return {"success": True, "message": "Candidate report links revoked."}
-# ---------------------------------------------------------------------------
-# Resume Intelligence — individual JD-to-candidate workflow
-# ---------------------------------------------------------------------------
-@router.post("/resume-intelligence/analyze")
-async def analyze_resume_intelligence(
-    jd_text: str = Form(...),
-    required_skills: str = Form(default=""),
-    resume_file: UploadFile = File(...),
-    user=Depends(require_recruiter),
-):
-    """Analyze one candidate resume against one JD with traceable text evidence."""
-    from matching import extract_resume_text, score_resume, suggest_jd_skills
-    filename = Path(resume_file.filename or "").name
-    suffix = Path(filename).suffix.lower()
-    if suffix not in {".pdf", ".docx"}:
-        raise HTTPException(status_code=400, detail="Candidate resume must be PDF or DOCX.")
-    resume_bytes = await resume_file.read(MAX_RESUME_BYTES + 1)
-    if len(resume_bytes) > MAX_RESUME_BYTES:
-        raise HTTPException(status_code=413, detail="Candidate resume must be 5 MB or smaller.")
-    valid = resume_bytes.startswith(b"%PDF-") if suffix == ".pdf" else resume_bytes.startswith(b"PK\x03\x04")
-    if not valid:
-        raise HTTPException(status_code=400, detail="File signature does not match the selected resume type.")
-    jd = jd_text.strip()
-    if len(jd) < 20:
-        raise HTTPException(status_code=422, detail="Enter or extract at least 20 characters of job description text.")
-    if len(jd) > 30000:
-        raise HTTPException(status_code=413, detail="Job description text must be 30,000 characters or fewer.")
-    try:
-        resume_text = extract_resume_text(filename, resume_bytes)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Could not read this resume. Use a text-based PDF or DOCX.")
-    if len(resume_text.strip()) < 20:
-        raise HTTPException(status_code=422, detail="No readable resume text was found. Scanned PDFs need OCR before analysis.")
-    requested = [item.strip() for item in re.split(r"[,;\n]", required_skills) if item.strip()]
-    skills = requested[:80] if requested else suggest_jd_skills(jd)
-    if not skills:
-        raise HTTPException(status_code=422, detail="No recognized skills were found. Enter the required skills separated by commas.")
-    result = score_resume(resume_text, skills)
-    result["skills"] = [
-        {**item, "status": ("Supported" if item["status"] == "Matched" else
-                            "Needs confirmation" if item["status"] == "Partially matched" else
-                            "Not identified")}
-        for item in result["skills"]
-    ]
-    lines = [line.strip() for line in resume_text.splitlines() if line.strip()]
-    supported_terms = [item["skill"].lower() for item in result["skills"] if item["status"] == "Supported"]
-    relevant = [line for line in lines if any(term in line.lower() for term in supported_terms)]
-    result.update({
-        "filename": filename,
-        "resume_text": resume_text,
-        "jd_skills_used": skills,
-        "relevant_existing_lines": relevant[:80],
-        "draft_note": "The suggested draft can only reorganize existing resume text. No new experience, skills, employers, dates, achievements or metrics are added.",
-        "engine_notice": "This first release uses deterministic keyword/alias matching and evidence snippets. It does not call an external generative-AI service or claim semantic understanding."
-    })
-    return result
-
-
-@router.post("/resume-intelligence/draft")
-async def create_resume_intelligence_draft(
-    jd_text: str = Form(...),
-    required_skills: str = Form(default=""),
-    resume_file: UploadFile = File(...),
-    draft_text: str = Form(default=""),
-    user=Depends(require_recruiter),
-):
-    """Create a DOCX from the recruiter-reviewed editable resume draft."""
-    import io
-    from docx import Document
-    from docx.shared import Inches, Pt
-    from matching import extract_resume_text, score_resume, suggest_jd_skills
-
-    filename = Path(resume_file.filename or "").name
-    suffix = Path(filename).suffix.lower()
-    if suffix not in {".pdf", ".docx"}:
-        raise HTTPException(status_code=400, detail="Candidate resume must be PDF or DOCX.")
-    data = await resume_file.read(MAX_RESUME_BYTES + 1)
-    if len(data) > MAX_RESUME_BYTES:
-        raise HTTPException(status_code=413, detail="Candidate resume must be 5 MB or smaller.")
-    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
-    if not valid:
-        raise HTTPException(status_code=400, detail="File signature does not match the selected resume type.")
-    jd = jd_text.strip()
-    if len(jd) < 20 or len(jd) > 30000:
-        raise HTTPException(status_code=422, detail="Provide a job description between 20 and 30,000 characters.")
-    try:
-        source = extract_resume_text(filename, data)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Could not read this resume. Use a text-based PDF or DOCX.")
-    requested = [item.strip() for item in re.split(r"[,;\n]", required_skills) if item.strip()]
-    skills = requested[:80] if requested else suggest_jd_skills(jd)
-    if not skills:
-        raise HTTPException(status_code=422, detail="Enter required skills before generating a review draft.")
-    if draft_text.strip():
-        if len(draft_text) > 60000:
-            raise HTTPException(status_code=413, detail="Updated resume draft must be 60,000 characters or fewer.")
-        ordered = [line.rstrip() for line in draft_text.splitlines()]
+    if POOL is not None:
+        with POOL.connection() as conn:
+            row = conn.execute(
+                """INSERT INTO enquiries
+                (company, contact, email, phone, job_title, skills, experience, location,
+                 positions, message, whatsapp_number, resume_filename, resume_content_type, resume_data, consent)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (
+                    "Candidate profile", values["name"], values["email"], values["phone"],
+                    "Candidate registration", values["skills"], values["experience"],
+                    values["location"], 1, values["message"], values["whatsapp_number"],
+                    resume_filename, resume_content_type, resume_bytes, consent,
+                ),
+            ).fetchone()
+            conn.commit()
+            enquiry_id = row[0]
     else:
-        analysis = score_resume(source, skills)
-        supported = [item["skill"].lower() for item in analysis["skills"] if item["status"] == "Matched"]
-        lines = [line.strip() for line in source.splitlines() if line.strip()]
-        relevant = [line for line in lines if any(term in line.lower() for term in supported)]
-        remaining = [line for line in lines if line not in relevant]
-        ordered = relevant + remaining
+        with sqlite3.connect(SQLITE_PATH) as conn:
+            cur = conn.execute(
+                """INSERT INTO enquiries
+                (company, contact, email, phone, job_title, skills, experience, location,
+                 positions, message, whatsapp_number, resume_filename, resume_content_type, resume_data, consent)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    "Candidate profile", values["name"], values["email"], values["phone"],
+                    "Candidate registration", values["skills"], values["experience"],
+                    values["location"], 1, values["message"], values["whatsapp_number"],
+                    resume_filename, resume_content_type, resume_bytes, int(consent),
+                ),
+            )
+            enquiry_id = cur.lastrowid
 
-    document = Document()
-    section = document.sections[0]
-    section.top_margin = Inches(0.65)
-    section.bottom_margin = Inches(0.65)
-    section.left_margin = Inches(0.75)
-    section.right_margin = Inches(0.75)
-    normal = document.styles["Normal"]
-    normal.font.name = "Arial"
-    normal.font.size = Pt(9.5)
-    for line in ordered:
-        if line.strip():
-            document.add_paragraph(line)
-    output = io.BytesIO()
-    document.save(output)
-    output.seek(0)
-    from fastapi.responses import StreamingResponse
-    safe_base = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(filename).stem).strip("-") or "candidate"
-    return StreamingResponse(
-        output,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={"Content-Disposition": f'attachment; filename="{safe_base}-jd-review-draft.docx"'}
-    )
+    notification = dict(values)
+    if resume_bytes:
+        notification["resume_content_base64"] = base64.b64encode(resume_bytes).decode("ascii")
+    background_tasks.add_task(deliver_notification, notification)
+    return {"success": True, "enquiry_id": enquiry_id, "message": "Your profile has been received."}
