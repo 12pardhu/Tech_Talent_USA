@@ -165,6 +165,11 @@ def recruiter_dashboard_legacy_redirect():
     from fastapi.responses import RedirectResponse
     return RedirectResponse(url="/recruiterworkspace", status_code=308)
 
+@app.get("/application", response_class=HTMLResponse)
+def recruiter_application_detail_page():
+    """Dedicated recruiter-only applicant detail shell; API data remains authenticated."""
+    return (ROOT / "static" / "applicant-detail.html").read_text(encoding="utf-8")
+
 @app.get("/candidate-report", response_class=HTMLResponse)
 def candidate_report_page():
     return (ROOT / "static" / "candidate-report.html").read_text(encoding="utf-8")
