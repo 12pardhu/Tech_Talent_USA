@@ -81,6 +81,17 @@ CREATE TABLE IF NOT EXISTS recruitment_audit (
  id INTEGER PRIMARY KEY AUTOINCREMENT, recruiter_id INTEGER, action TEXT NOT NULL,
  target_type TEXT NOT NULL, target_id INTEGER, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS data_retention_runs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ executed_at TEXT NOT NULL,
+ cutoff_at TEXT NOT NULL,
+ retention_days INTEGER NOT NULL,
+ applications_deleted INTEGER NOT NULL,
+ candidate_details_deleted INTEGER NOT NULL,
+ report_tokens_deleted INTEGER NOT NULL,
+ followup_tokens_deleted INTEGER NOT NULL,
+ mode TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS request_rate_limits (
  bucket_key TEXT NOT NULL,
  action TEXT NOT NULL,

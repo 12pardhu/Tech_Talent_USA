@@ -37,6 +37,14 @@ CREATE TABLE IF NOT EXISTS enquiries (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries (created_at DESC);
+CREATE TABLE IF NOT EXISTS enquiry_retention_runs (
+    id BIGSERIAL PRIMARY KEY,
+    executed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    cutoff_at TIMESTAMPTZ NOT NULL,
+    retention_days INTEGER NOT NULL,
+    records_deleted INTEGER NOT NULL,
+    mode VARCHAR(16) NOT NULL
+);
 CREATE TABLE IF NOT EXISTS request_rate_limits (
     bucket_key TEXT NOT NULL,
     action TEXT NOT NULL,
@@ -70,6 +78,14 @@ def init_sqlite():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries(created_at)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS enquiry_retention_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            executed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            cutoff_at TEXT NOT NULL,
+            retention_days INTEGER NOT NULL,
+            records_deleted INTEGER NOT NULL,
+            mode TEXT NOT NULL
+        )""")
         conn.execute("""CREATE TABLE IF NOT EXISTS request_rate_limits (
             bucket_key TEXT NOT NULL,
             action TEXT NOT NULL,
