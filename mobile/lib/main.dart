@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -14,7 +15,7 @@ const ink = Color(0xFF172B45);
 const muted = Color(0xFF64748B);
 const line = Color(0xFFE5EBF2);
 
-void main() => runApp(const TechTalentUSAApp());
+void main() {\n  WidgetsFlutterBinding.ensureInitialized();\n  runApp(const TechTalentUSAApp());\n}
 
 class TechTalentUSAApp extends StatelessWidget {
   const TechTalentUSAApp({super.key});
@@ -61,7 +62,7 @@ class TechTalentUSAApp extends StatelessWidget {
 }
 
 class Api {
-  static final storage = FlutterSecureStorage();
+  static final storage = Platform.isMacOS\n      ? const FlutterSecureStorage(\n          mOptions: MacOsOptions(usesDataProtectionKeychain: false),\n        )\n      : const FlutterSecureStorage();
   static Future<String?> get token => storage.read(key: 'ttusa_recruiter_token');
 
   static Map<String, String> headers({String? bearer}) => {
