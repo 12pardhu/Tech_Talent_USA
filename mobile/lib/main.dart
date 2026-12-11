@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -97,9 +96,9 @@ class Api {
     request.headers.addAll(headers(bearer: bearer));
     request.fields.addAll(fields);
     if (file.path != null) {
-      request.files.add(await http.MultipartFile.fromPath('resume', file.path!));
+      request.files.add(await http.MultipartFile.fromPath('resume_file', file.path!));
     } else if (file.bytes != null) {
-      request.files.add(http.MultipartFile.fromBytes('resume', file.bytes!,
+      request.files.add(http.MultipartFile.fromBytes('resume_file', file.bytes!,
           filename: file.name));
     }
     final streamed = await request.send();
@@ -555,7 +554,7 @@ class ApplicationCard extends StatelessWidget {
     child: ListTile(
       leading: const CircleAvatar(backgroundColor: Color(0xFFEAF1F8), child: Icon(Icons.person_outline, color: navy)),
       title: Text(item['name']?.toString() ?? item['candidate_name']?.toString() ?? 'Candidate'),
-      subtitle: Text('${item['email'] ?? ''}\n${item['job_title'] ?? ''}\nStatus: ${item['status'] ?? 'received'}'),
+      subtitle: Text('${item['email'] ?? ''}\n${item['title'] ?? ''}\nStatus: ${item['status'] ?? 'received'}'),
       isThreeLine: true,
     ),
   );
@@ -592,8 +591,8 @@ class _ResumeIntelligencePageState extends State<ResumeIntelligencePage> {
       request.fields['jd_text'] = jd.text;
       request.fields['required_skills'] = '';
       request.files.add(resume!.path != null
-        ? await http.MultipartFile.fromPath('resume', resume!.path!)
-        : http.MultipartFile.fromBytes('resume', resume!.bytes!, filename: resume!.name));
+        ? await http.MultipartFile.fromPath('resume_file', resume!.path!)
+        : http.MultipartFile.fromBytes('resume_file', resume!.bytes!, filename: resume!.name));
       final response = await request.send();
       result = Api._decode(await http.Response.fromStream(response));
     } catch (e) {
