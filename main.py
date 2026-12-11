@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from recruitment import init_recruitment_store, router as recruitment_router
 from notifications import process_outbox_event
+from email_validation import is_valid_email_address
 
 ROOT = Path(__file__).parent
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -411,8 +412,6 @@ async def submit_enquiry(
     website: str = Form("", max_length=300),
     resume: Optional[UploadFile] = File(None),
 ):
-    import re
-
     if website.strip():
         raise HTTPException(status_code=400, detail="Unable to process this submission.")
     if not consent:
@@ -422,7 +421,7 @@ async def submit_enquiry(
         "candidate-profile", client_ip, 5, 600,
         "Too many submissions. Please wait a few minutes and try again.",
     )
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
+    if not is_valid_email_address(email.strip()):
         raise HTTPException(status_code=422, detail="Please enter a valid email address.")
 
     resume_bytes = None
