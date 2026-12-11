@@ -2,7 +2,7 @@ name: JD Resume Matching CI
 
 on:
   push:
-    branches: [feature/jd-resume-matching-staging-v2, feature/recruitment-postgres-staging]
+    branches: [feature/jd-resume-matching-staging-v2, feature/recruitment-postgres-staging, phase3-browser-accessibility-v2]
   pull_request:
     branches: [main]
 
