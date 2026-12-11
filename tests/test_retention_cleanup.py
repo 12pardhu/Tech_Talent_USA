@@ -150,3 +150,25 @@ def test_retention_execution_removes_old_candidate_data_but_preserves_jobs_and_r
         assert conn.execute("SELECT id FROM recruiters WHERE id=?", (recruiter_id,)).fetchone()[0] == recruiter_id
         audit = conn.execute("SELECT applications_deleted,mode FROM data_retention_runs").fetchone()
         assert audit[0] == 1 and audit[1] == "execute"
+
+
+def test_recruiter_job_ownership_audit_is_read_only(tmp_path, monkeypatch):
+    from scripts.audit_recruiter_job_ownership import run_ownership_audit
+    import recruitment
+
+    _, job_id, recruiter_id, _ = _seed_retention_databases(tmp_path, monkeypatch)
+    before = run_ownership_audit()
+    assert before["recruiter_accounts"] == 1
+    assert before["jobs_total"] == 1
+    assert before["jobs_without_valid_owner"] == 0
+    assert before["applications_without_valid_job_owner"] == 0
+    assert before["jobs_by_recruiter_id"] == [{
+        "recruiter_id": recruiter_id,
+        "jobs_total": 1,
+        "published_jobs": 1,
+    }]
+    assert before["ownership_changed"] == 0
+
+    with recruitment.connect() as conn:
+        assert conn.execute("SELECT id FROM jobs WHERE id=?", (job_id,)).fetchone()[0] == job_id
+        assert conn.execute("SELECT COUNT(*) FROM applications").fetchone()[0] == 2
