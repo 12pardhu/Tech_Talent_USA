@@ -6,3 +6,4 @@ python-multipart==0.0.20
 
 PyMuPDF==1.26.5
 python-docx==1.2.0
+openpyxl==3.1.5

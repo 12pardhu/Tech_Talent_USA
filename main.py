@@ -170,6 +170,10 @@ def recruiter_application_detail_page():
     """Dedicated recruiter-only applicant detail shell; API data remains authenticated."""
     return (ROOT / "static" / "applicant-detail.html").read_text(encoding="utf-8")
 
+@app.get("/candidate-details", response_class=HTMLResponse)
+def candidate_details_page():
+    return (ROOT / "static" / "candidate-details.html").read_text(encoding="utf-8")
+
 @app.get("/candidate-report", response_class=HTMLResponse)
 def candidate_report_page():
     return (ROOT / "static" / "candidate-report.html").read_text(encoding="utf-8")
