@@ -1,0 +1,167 @@
+import sqlite3
+
+from fastapi.testclient import TestClient
+
+
+def _pdf_bytes():
+    return b"%PDF-1.4\n% synthetic job description\n"
+
+
+def test_staffing_request_is_persisted_not_public_and_recruiter_can_review(tmp_path, monkeypatch):
+    import main
+    import recruitment
+
+    monkeypatch.setattr(main, "process_outbox_event", lambda outbox_id: True)
+    monkeypatch.setattr(main, "DATABASE_URL", None)
+    monkeypatch.setattr(main, "POOL", None)
+    db_path = tmp_path / "enquiries.sqlite3"
+    monkeypatch.setattr(main, "SQLITE_PATH", str(db_path))
+    monkeypatch.setattr(recruitment, "RECRUITMENT_DATABASE_URL", None)
+    recruiter_db = tmp_path / "recruitment.sqlite3"
+    monkeypatch.setattr(recruitment, "DB_PATH", str(recruiter_db))
+    monkeypatch.setattr(recruitment, "TOKEN_PEPPER", "staffing-test-token-pepper-0123456789abcdef")
+    monkeypatch.setenv("RECRUITMENT_SETUP_KEY", "staffing-test-setup-key-0123456789")
+    monkeypatch.setenv("RECRUITMENT_TOKEN_PEPPER", "staffing-test-token-pepper-0123456789abcdef")
+    monkeypatch.setenv("RATE_LIMIT_PEPPER", "staffing-test-rate-limit-pepper-0123456789")
+
+    with TestClient(main.app, base_url="https://techtalentusa.com",
+                    headers={"Origin": "https://techtalentusa.com"}) as client:
+        assert client.get("/api/v1/recruitment/recruiter/staffing-requests").status_code == 401
+
+        response = client.post("/api/staffing-requests", data={
+            "company": "Synthetic Example Corp",
+            "contact": "Synthetic Hiring Manager",
+            "email": "hiring@example.test",
+            "phone": "5550201",
+            "job_title": "Senior Python Engineer",
+            "skills": "Python, FastAPI, PostgreSQL, AWS",
+            "experience": "5+ years",
+            "location": "Dallas, TX",
+            "positions": "2",
+            "work_arrangement": "Hybrid",
+            "employment_type": "Contract",
+            "message": "Synthetic staging request only.",
+            "consent": "true",
+        }, files={"jd_file": ("synthetic-jd.pdf", _pdf_bytes(), "application/pdf")})
+        assert response.status_code == 201, response.text
+        request_id = response.json()["request_id"]
+
+        with sqlite3.connect(db_path) as conn:
+            row = conn.execute(
+                """SELECT enquiry_type,company,contact,email,job_title,positions,
+                          work_arrangement,employment_type,jd_filename,jd_data
+                   FROM enquiries WHERE id=?""",
+                (request_id,),
+            ).fetchone()
+            events = conn.execute(
+                "SELECT event_type FROM notification_outbox WHERE enquiry_id=? ORDER BY event_type",
+                (request_id,),
+            ).fetchall()
+        assert row[:9] == (
+            "staffing_request", "Synthetic Example Corp", "Synthetic Hiring Manager",
+            "hiring@example.test", "Senior Python Engineer", 2, "Hybrid", "Contract",
+            "synthetic-jd.pdf",
+        )
+        assert row[9] == _pdf_bytes()
+        assert [event[0] for event in events] == ["client_ack", "staffing_request_alert"]
+
+        assert client.post("/api/v1/recruitment/setup", json={
+            "email": "recruiter@example.test",
+            "password": "Synthetic-Test-Password-123!",
+            "setup_key": "staffing-test-setup-key-0123456789",
+        }).status_code == 200
+        login = client.post("/api/v1/recruitment/login", json={
+            "email": "recruiter@example.test",
+            "password": "Synthetic-Test-Password-123!",
+        })
+        assert login.status_code == 200, login.text
+
+        listed = client.get("/api/v1/recruitment/recruiter/staffing-requests")
+        assert listed.status_code == 200, listed.text
+        item = next(value for value in listed.json() if value["id"] == request_id)
+        assert item["company"] == "Synthetic Example Corp"
+        assert item["has_jd"] is True
+        assert "jd_data" not in item
+
+        detail = client.get(f"/api/v1/recruitment/recruiter/staffing-requests/{request_id}")
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["skills"] == "Python, FastAPI, PostgreSQL, AWS"
+        assert "jd_data" not in detail.json()
+
+        download = client.get(f"/api/v1/recruitment/recruiter/staffing-requests/{request_id}/jd")
+        assert download.status_code == 200
+        assert download.content == _pdf_bytes()
+        assert "private" in download.headers["cache-control"]
+        assert "no-store" in download.headers["cache-control"]
+
+        # Client staffing requests must never appear in the candidate profile inbox.
+        profiles = client.get("/api/v1/recruitment/recruiter/profiles")
+        assert profiles.status_code == 200
+        assert all(item["id"] != request_id for item in profiles.json())
+
+
+def test_staffing_request_rejects_invalid_jd_and_requires_consent(tmp_path, monkeypatch):
+    import main
+    import recruitment
+
+    monkeypatch.setattr(main, "DATABASE_URL", None)
+    monkeypatch.setattr(main, "POOL", None)
+    monkeypatch.setattr(main, "SQLITE_PATH", str(tmp_path / "enquiries.sqlite3"))
+    monkeypatch.setattr(recruitment, "RECRUITMENT_DATABASE_URL", None)
+    monkeypatch.setattr(recruitment, "DB_PATH", str(tmp_path / "recruitment.sqlite3"))
+    monkeypatch.setenv("RECRUITMENT_TOKEN_PEPPER", "staffing-test-token-pepper-0123456789abcdef")
+    monkeypatch.setenv("RATE_LIMIT_PEPPER", "staffing-test-rate-limit-pepper-0123456789")
+
+    with TestClient(main.app, base_url="https://techtalentusa.com",
+                    headers={"Origin": "https://techtalentusa.com"}) as client:
+        base = {
+            "company": "Synthetic Example Corp",
+            "contact": "Synthetic Hiring Manager",
+            "email": "hiring@example.test",
+            "phone": "5550201",
+            "job_title": "Senior Python Engineer",
+            "skills": "Python, FastAPI",
+            "location": "Dallas, TX",
+            "positions": "1",
+        }
+        no_consent = client.post("/api/staffing-requests", data=base)
+        assert no_consent.status_code == 422
+        invalid_file = client.post(
+            "/api/staffing-requests",
+            data={**base, "consent": "true"},
+            files={"jd_file": ("malware.exe", b"not a pdf", "application/octet-stream")},
+        )
+        assert invalid_file.status_code == 400
+
+
+def test_staffing_notification_payloads_are_private_and_escaped(monkeypatch):
+    from notifications import _build_email
+
+    monkeypatch.setenv("CONTACT_EMAIL", "rakeshmanda888@gmail.com")
+    monkeypatch.setenv("INTERNAL_NOTIFICATION_EMAIL", "internal-only@example.test")
+    enquiry = {
+        "company": "<Example Corp>",
+        "contact": "A&B Hiring",
+        "email": "hiring@example.test",
+        "phone": "5550201",
+        "job_title": "Python Engineer",
+        "positions": 2,
+        "work_arrangement": "Hybrid",
+        "employment_type": "Contract",
+        "experience": "5+ years",
+        "location": "Dallas, TX",
+        "skills": "Python, FastAPI",
+        "jd_filename": "role.pdf",
+        "message": "<script>alert(1)</script>",
+    }
+    alert = _build_email(enquiry, "staffing_request_alert")
+    assert "internal-only@example.test" in alert["to"]
+    assert "Python Engineer" in alert["subject"]
+    assert "&lt;Example Corp&gt;" in alert["html"]
+    assert "<script>" not in alert["html"]
+    assert "role.pdf" in alert["text"]
+
+    acknowledgement = _build_email(enquiry, "client_ack")
+    assert acknowledgement["to"] == ["hiring@example.test"]
+    assert "internal-only@example.test" not in acknowledgement["to"]
+    assert "staffing request" in acknowledgement["subject"].lower()
