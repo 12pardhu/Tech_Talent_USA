@@ -336,7 +336,7 @@ def home_health_probe():
 @app.get("/robots.txt", include_in_schema=False)
 def robots_txt():
     """Publish crawler guidance while keeping recruiter and candidate data private."""
-    content = "User-agent: *\\nAllow: /\\nDisallow: /api/\\nDisallow: /recruiterworkspace\\nDisallow: /recruiter\\nDisallow: /application\\nDisallow: /candidate-details\\nDisallow: /candidate-report\\nDisallow: /resume-intelligence\\nSitemap: https://techtalentusa.com/sitemap.xml\\n"
+    content = "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /recruiterworkspace\nDisallow: /recruiter\nDisallow: /application\nDisallow: /candidate-details\nDisallow: /candidate-report\nDisallow: /resume-intelligence\nSitemap: https://techtalentusa.com/sitemap.xml\n"
     return Response(content=content, media_type="text/plain; charset=utf-8")
 
 
