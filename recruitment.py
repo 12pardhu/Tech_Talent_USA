@@ -803,7 +803,19 @@ async def apply_to_job(
     timestamp = now_iso()
     expires = (datetime.now(timezone.utc) + timedelta(hours=REPORT_TTL_HOURS)).isoformat()
     digest = hashlib.sha256(data).hexdigest()
+    duplicate_cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     with connect() as conn:
+        duplicate = conn.execute(
+            """SELECT id FROM applications
+               WHERE job_id=? AND lower(email)=? AND resume_sha256=? AND created_at>=?
+               ORDER BY created_at DESC LIMIT 1""",
+            (job_id, email, digest, duplicate_cutoff),
+        ).fetchone()
+        if duplicate:
+            raise HTTPException(
+                status_code=409,
+                detail="You have already submitted this resume for this role recently. Your earlier application is saved and has not been replaced. Contact the recruiting team if you need to update it.",
+            )
         cur = conn.execute(
             """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,
                        consent_at,status,resume_text,match_score,match_details,created_at)
