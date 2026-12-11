@@ -13,7 +13,8 @@ def test_recruiter_password_recovery_requires_key_and_revokes_sessions(tmp_path,
     monkeypatch.setenv("RECRUITMENT_RECOVERY_KEY", "test-recovery-key-value-123456789")
     monkeypatch.setenv("RECRUITMENT_STAGING_MODE", "true")
 
-    with TestClient(main.app) as client:
+    with TestClient(main.app, base_url="https://techtalentusa.com",
+                    headers={"Origin": "https://techtalentusa.com"}) as client:
         created = client.post("/api/v1/recruitment/setup", json={
             "email": "admin@example.com",
             "password": "Initial-Password-123!",
@@ -24,7 +25,8 @@ def test_recruiter_password_recovery_requires_key_and_revokes_sessions(tmp_path,
             "email": "admin@example.com", "password": "Initial-Password-123!"
         })
         assert login.status_code == 200
-        old_headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+        assert "access_token" not in login.json()
+        assert "httponly" in login.headers.get("set-cookie", "").lower()
 
         denied = client.post("/api/v1/recruitment/recover", json={
             "email": "admin@example.com",
@@ -39,7 +41,7 @@ def test_recruiter_password_recovery_requires_key_and_revokes_sessions(tmp_path,
             "recovery_key": "test-recovery-key-value-123456789",
         })
         assert recovered.status_code == 200
-        assert client.get("/api/v1/recruitment/recruiter/me", headers=old_headers).status_code == 401
+        assert client.get("/api/v1/recruitment/recruiter/me").status_code == 401
         assert client.post("/api/v1/recruitment/login", json={
             "email": "admin@example.com", "password": "Initial-Password-123!"
         }).status_code == 401
