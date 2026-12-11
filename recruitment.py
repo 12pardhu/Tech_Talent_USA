@@ -189,7 +189,6 @@ def init_recruitment_store():
                 us_entry_date TEXT NOT NULL DEFAULT '', entry_visa TEXT NOT NULL DEFAULT '',
                 updated_resume_name TEXT NOT NULL, updated_resume_bytes BYTEA NOT NULL, consent_at TEXT NOT NULL, submitted_at TEXT NOT NULL
             )""")
-            conn.execute("ALTER TABLE candidate_details ADD COLUMN IF NOT EXISTS consent_at TEXT NOT NULL DEFAULT ''")
             for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
                 conn.execute(f"ALTER TABLE job_versions ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
