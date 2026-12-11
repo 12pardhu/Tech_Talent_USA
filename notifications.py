@@ -83,7 +83,7 @@ def _build_email(enquiry: dict, event_type: str) -> dict:
             rows.append(
                 "<tr><td style='padding:10px;border-bottom:1px solid #e8edf3;font-weight:600'>"
                 + html.escape(label) + "</td><td style='padding:10px;border-bottom:1px solid #e8edf3'>"
-                + html.escape(value).replace("\\n", "<br>") + "</td></tr>"
+                + html.escape(value).replace("\n", "<br>") + "</td></tr>"
             )
         internal = os.getenv(
             "INTERNAL_NOTIFICATION_EMAIL", "pardhasaradhiganta02@gmail.com"
@@ -99,7 +99,7 @@ def _build_email(enquiry: dict, event_type: str) -> dict:
             "from": os.getenv("RESEND_FROM", "Tech Talent USA <onboarding@resend.dev>"),
             "to": recipients,
             "subject": f"New candidate profile: {enquiry.get('contact') or 'Website submission'}",
-            "text": "\\n".join(lines),
+            "text": "\n".join(lines),
             "html": (
                 "<!doctype html><html><body style='font-family:Arial,sans-serif;background:#f3f6fa;padding:24px'>"
                 "<table role='presentation' width='100%' style='max-width:680px;margin:auto;background:#fff;border:1px solid #e5eaf1'>"
@@ -196,11 +196,11 @@ def _build_email(enquiry: dict, event_type: str) -> dict:
             "to": [enquiry["email"]],
             "subject": "We received your staffing request",
             "text": (
-                f"Hi {enquiry.get('contact') or 'there'},\\n\\n"
+                f"Hi {enquiry.get('contact') or 'there'},\n\n"
                 f"Thank you for contacting Tech Talent USA on behalf of {enquiry.get('company') or 'your organization'}. "
                 "We have received your staffing request and our team will review the role details. "
-                "A member of our team will contact you to discuss next steps.\\n\\n"
-                "Tech Talent USA\\n" + os.getenv("CONTACT_EMAIL", "rakeshmanda888@gmail.com")
+                "A member of our team will contact you to discuss next steps.\n\n"
+                "Tech Talent USA\n" + os.getenv("CONTACT_EMAIL", "rakeshmanda888@gmail.com")
             ),
             "html": (
                 "<!doctype html><html><body style='font-family:Arial,sans-serif;background:#f3f6fa;padding:24px'>"
