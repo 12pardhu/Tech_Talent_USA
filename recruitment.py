@@ -804,3 +804,141 @@ def revoke_candidate_report(application_id: int, user=Depends(require_recruiter)
             (user["id"], "candidate_report.revoked", "application", application_id, now_iso()),
         )
     return {"success": True, "message": "Candidate report links revoked."}
+# ---------------------------------------------------------------------------
+# Resume Intelligence — individual JD-to-candidate workflow
+# ---------------------------------------------------------------------------
+@router.post("/resume-intelligence/analyze")
+async def analyze_resume_intelligence(
+    jd_text: str = Form(...),
+    required_skills: str = Form(default=""),
+    resume_file: UploadFile = File(...),
+    user=Depends(require_recruiter),
+):
+    """Analyze one candidate resume against one JD with traceable text evidence."""
+    from matching import extract_resume_text, score_resume, suggest_jd_skills
+    filename = Path(resume_file.filename or "").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=400, detail="Candidate resume must be PDF or DOCX.")
+    resume_bytes = await resume_file.read(MAX_RESUME_BYTES + 1)
+    if len(resume_bytes) > MAX_RESUME_BYTES:
+        raise HTTPException(status_code=413, detail="Candidate resume must be 5 MB or smaller.")
+    valid = resume_bytes.startswith(b"%PDF-") if suffix == ".pdf" else resume_bytes.startswith(b"PK\x03\x04")
+    if not valid:
+        raise HTTPException(status_code=400, detail="File signature does not match the selected resume type.")
+    jd = jd_text.strip()
+    if len(jd) < 20:
+        raise HTTPException(status_code=422, detail="Enter or extract at least 20 characters of job description text.")
+    if len(jd) > 30000:
+        raise HTTPException(status_code=413, detail="Job description text must be 30,000 characters or fewer.")
+    try:
+        resume_text = extract_resume_text(filename, resume_bytes)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read this resume. Use a text-based PDF or DOCX.")
+    if len(resume_text.strip()) < 20:
+        raise HTTPException(status_code=422, detail="No readable resume text was found. Scanned PDFs need OCR before analysis.")
+    requested = [item.strip() for item in re.split(r"[,;\n]", required_skills) if item.strip()]
+    skills = requested[:80] if requested else suggest_jd_skills(jd)
+    if not skills:
+        raise HTTPException(status_code=422, detail="No recognized skills were found. Enter the required skills separated by commas.")
+    result = score_resume(resume_text, skills)
+    result["skills"] = [
+        {**item, "status": ("Supported" if item["status"] == "Matched" else
+                            "Needs confirmation" if item["status"] == "Partially matched" else
+                            "Not identified")}
+        for item in result["skills"]
+    ]
+    lines = [line.strip() for line in resume_text.splitlines() if line.strip()]
+    supported_terms = [item["skill"].lower() for item in result["skills"] if item["status"] == "Supported"]
+    relevant = [line for line in lines if any(term in line.lower() for term in supported_terms)]
+    result.update({
+        "filename": filename,
+        "resume_text": resume_text,
+        "jd_skills_used": skills,
+        "relevant_existing_lines": relevant[:80],
+        "draft_note": "The suggested draft can only reorganize existing resume text. No new experience, skills, employers, dates, achievements or metrics are added.",
+        "engine_notice": "This first release uses deterministic keyword/alias matching and evidence snippets. It does not call an external generative-AI service or claim semantic understanding."
+    })
+    return result
+
+
+@router.post("/resume-intelligence/draft")
+async def create_resume_intelligence_draft(
+    jd_text: str = Form(...),
+    required_skills: str = Form(default=""),
+    resume_file: UploadFile = File(...),
+    user=Depends(require_recruiter),
+):
+    """Create a DOCX review draft by moving evidenced lines up, preserving all source text."""
+    import io
+    from docx import Document
+    from docx.shared import Inches, Pt
+    from matching import extract_resume_text, score_resume, suggest_jd_skills
+
+    filename = Path(resume_file.filename or "").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=400, detail="Candidate resume must be PDF or DOCX.")
+    data = await resume_file.read(MAX_RESUME_BYTES + 1)
+    if len(data) > MAX_RESUME_BYTES:
+        raise HTTPException(status_code=413, detail="Candidate resume must be 5 MB or smaller.")
+    valid = data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")
+    if not valid:
+        raise HTTPException(status_code=400, detail="File signature does not match the selected resume type.")
+    jd = jd_text.strip()
+    if len(jd) < 20 or len(jd) > 30000:
+        raise HTTPException(status_code=422, detail="Provide a job description between 20 and 30,000 characters.")
+    try:
+        source = extract_resume_text(filename, data)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read this resume. Use a text-based PDF or DOCX.")
+    requested = [item.strip() for item in re.split(r"[,;\n]", required_skills) if item.strip()]
+    skills = requested[:80] if requested else suggest_jd_skills(jd)
+    if not skills:
+        raise HTTPException(status_code=422, detail="Enter required skills before generating a review draft.")
+    analysis = score_resume(source, skills)
+    supported = [item["skill"].lower() for item in analysis["skills"] if item["status"] == "Matched"]
+    lines = [line.strip() for line in source.splitlines() if line.strip()]
+    relevant = [line for line in lines if any(term in line.lower() for term in supported)]
+    remaining = [line for line in lines if line not in relevant]
+    ordered = relevant + remaining
+
+    document = Document()
+    section = document.sections[0]
+    section.top_margin = Inches(0.65)
+    section.bottom_margin = Inches(0.65)
+    section.left_margin = Inches(0.75)
+    section.right_margin = Inches(0.75)
+    normal = document.styles["Normal"]
+    normal.font.name = "Arial"
+    normal.font.size = Pt(9.5)
+    title = document.add_heading("Resume — JD Alignment Review Draft", 0)
+    title.style.font.name = "Arial"
+    p = document.add_paragraph()
+    p.add_run("Source file: ").bold = True
+    p.add_run(filename)
+    p = document.add_paragraph()
+    p.add_run("Required skills reviewed: ").bold = True
+    p.add_run(", ".join(skills))
+    p = document.add_paragraph()
+    p.add_run("Recruiter review required. ").bold = True
+    p.add_run("This draft only reorders existing extracted resume lines; original wording is preserved. Verify every detail with the candidate before use.")
+    document.add_heading("Relevant existing resume content", level=1)
+    if relevant:
+        for line in relevant:
+            document.add_paragraph(line, style="List Bullet")
+    else:
+        document.add_paragraph("No exact required-skill evidence lines were identified. Review the original content below manually.")
+    document.add_heading("Complete extracted source resume — wording preserved", level=1)
+    for line in ordered:
+        document.add_paragraph(line)
+    output = io.BytesIO()
+    document.save(output)
+    output.seek(0)
+    from fastapi.responses import StreamingResponse
+    safe_base = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(filename).stem).strip("-") or "candidate"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{safe_base}-jd-review-draft.docx"'}
+    )
