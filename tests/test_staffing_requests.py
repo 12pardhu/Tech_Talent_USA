@@ -200,3 +200,41 @@ def test_staffing_request_ui_is_linked_and_recruiter_tab_is_present():
     assert "/static/staffing-requests.js" in recruiter_page
     assert "/recruiter/staffing-requests" in recruiter_script
     assert "/staffing-request" in how_we_work
+
+
+def test_existing_enquiries_database_migrates_additively_for_staffing_requests(tmp_path, monkeypatch):
+    import sqlite3
+    import main
+
+    db_path = tmp_path / "legacy-enquiries.sqlite3"
+    monkeypatch.setattr(main, "SQLITE_PATH", str(db_path))
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """CREATE TABLE enquiries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company TEXT NOT NULL, contact TEXT NOT NULL, email TEXT NOT NULL,
+                phone TEXT NOT NULL, job_title TEXT NOT NULL, skills TEXT NOT NULL,
+                experience TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '',
+                positions INTEGER NOT NULL, message TEXT NOT NULL DEFAULT '',
+                consent INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO enquiries(company,contact,email,phone,job_title,skills,positions)
+               VALUES('Candidate profile','Legacy Candidate','legacy@example.test','5550202',
+                      'Candidate registration','Python',1)"""
+        )
+
+    main.init_sqlite()
+    with sqlite3.connect(db_path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(enquiries)")}
+        row = conn.execute(
+            "SELECT enquiry_type,staffing_status,staffing_internal_notes FROM enquiries WHERE id=1"
+        ).fetchone()
+    assert {
+        "enquiry_type", "work_arrangement", "employment_type", "jd_filename",
+        "jd_content_type", "jd_data", "staffing_status", "staffing_internal_notes",
+        "staffing_updated_at",
+    }.issubset(columns)
+    assert row == ("candidate_profile", "new", "")
