@@ -186,7 +186,7 @@ def test_public_profile_validates_docx_archive_before_storage(tmp_path, monkeypa
         }
         malformed = client.post(
             "/api/enquiries", data=fields,
-            files={"resume": ("broken.docx", b"PK\\x03\\x04not-a-valid-zip-package",
+            files={"resume": ("broken.docx", b"PK\x03\x04not-a-valid-zip-package",
                               "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
         )
         assert malformed.status_code == 400
