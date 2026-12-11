@@ -423,6 +423,7 @@ async def submit_enquiry(
     message: str = Form("", max_length=3000),
     consent: bool = Form(False),
     website: str = Form("", max_length=300),
+    match_job_id: str = Form("", max_length=32),
     resume: Optional[UploadFile] = File(None),
 ):
     if website.strip():
@@ -457,6 +458,20 @@ async def submit_enquiry(
                 raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid DOCX document.")
             resume_content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
+    if match_job_id.strip():
+        try:
+            selected_job_id = int(match_job_id)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Please select a valid published job.")
+        from recruitment import connect as connect_recruitment
+        with connect_recruitment() as recruitment_conn:
+            selected_job = recruitment_conn.execute(
+                "SELECT id FROM jobs WHERE id=? AND status='published'",
+                (selected_job_id,),
+            ).fetchone()
+        if not selected_job:
+            raise HTTPException(status_code=422, detail="That job is no longer available. Refresh the jobs list and try again.")
+
     values = {
         "name": name.strip(),
         "email": email.strip(),
@@ -471,7 +486,7 @@ async def submit_enquiry(
     }
 
     outbox_ids = []
-    event_types = ["admin_profile", "candidate_ack"]
+    # A role-specific application has its own durable notification outbox.\n    # Do not enqueue duplicate generic profile emails for the same submission.\n    event_types = [] if match_job_id.strip() else ["admin_profile", "candidate_ack"]
     if POOL is not None:
         with POOL.connection() as conn:
             row = conn.execute(
