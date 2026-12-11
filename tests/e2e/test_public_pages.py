@@ -72,7 +72,7 @@ def test_homepage_navigation_has_named_links(page):
     page.goto(public_url("/"), wait_until="domcontentloaded")
     navigation = page.locator("nav#site-nav")
     assert navigation.is_visible()
-    for label in ("Home", "About", "Career Areas", "See How We Work", "Job Requirements", "Submit Profile"):
+    for label in ("Home", "About", "Career Areas", "See How We Work", "Present Future", "Submit Profile"):
         assert navigation.get_by_role("link", name=label).count() == 1
 
 
