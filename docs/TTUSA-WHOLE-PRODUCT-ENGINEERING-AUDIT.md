@@ -140,7 +140,7 @@ Exit gate: owner approves data retention duration and any vendor-side settings t
 2. Use synthetic candidate data for staging and automated tests.
 3. Do not put passwords, API keys, tokens, resume text or candidate contact details in logs, issue comments or reports.
 4. Do not add automatic resume rejection or hiring decisions based on match score.
-5. Any retention policy must be approved before implementing destructive cleanup.
+5. Approved candidate-data retention is 365 days from original submission; cleanup must run in dry-run first, remove dependent resume/token data, retain an audit record, and never delete jobs or recruiter accounts.
 6. Every production release must have a tested rollback path and post-deploy smoke test.
 7. Any external penetration test must be explicitly scoped and non-destructive unless separately authorized.
 
@@ -162,6 +162,20 @@ Exit gate: owner approves data retention duration and any vendor-side settings t
 - [ ] Neon backup/restore and monitoring are verified.
 - [ ] CI and browser E2E checks pass.
 - [ ] Render confirms the exact intended commit is live and smoke tests pass.
+
+## 10. Approved candidate-data retention policy
+
+**Approved period: 365 days from the original submission timestamp.** This applies to candidate profile enquiries, job applications, uploaded resumes, follow-up candidate details and their associated report/follow-up access tokens stored in the website databases.
+
+- The cleanup utility defaults to read-only dry-run mode. Permanent deletion requires the explicit `--execute` flag.
+- Eligible application dependencies are deleted in foreign-key-safe order: report tokens, follow-up tokens, candidate details, then application/resume records.
+- Candidate profile enquiry rows and attached resume bytes are removed after the same 365-day cutoff.
+- Job postings, job versions, recruiter accounts, recruiter sessions and historical audit records are not part of this cleanup.
+- Each executed run records counts and the cutoff timestamp without logging candidate PII.
+- Email copies already sent to Resend or recipient mailboxes are outside the website database and require a separate provider/mailbox retention policy.
+- The scheduled production job must be configured with least-privilege database access and verified in dry-run mode before its first destructive execution.
+
+Implementation evidence: `scripts/retention_cleanup.py`; tests: `tests/test_retention_cleanup.py`.
 
 ---
 **Document owner:** Tech Talent USA  
