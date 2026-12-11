@@ -667,7 +667,7 @@ def recruiter_applications(user=Depends(require_recruiter)):
 
 
 @router.get("/recruiter/applications/export.csv")
-def export_recruiter_applications(user=Depends(require_recruiter)):
+def export_recruiter_applications(job_id: Optional[int] = None, user=Depends(require_recruiter)):
     """Export all applications owned by this recruiter as a spreadsheet-friendly CSV."""
     import csv
     import io
@@ -679,8 +679,8 @@ def export_recruiter_applications(user=Depends(require_recruiter)):
                       j.location AS job_location,j.work_arrangement,j.employment_type,
                       j.work_authorization,j.experience,j.skills
                FROM applications a JOIN jobs j ON j.id=a.job_id
-               WHERE j.created_by=? ORDER BY a.created_at DESC""",
-            (user["id"],),
+               WHERE j.created_by=? AND (? IS NULL OR j.id=?) ORDER BY a.created_at DESC""",
+            (user["id"], job_id, job_id),
         ).fetchall()
     output = io.StringIO(newline="")
     writer = csv.writer(output)
