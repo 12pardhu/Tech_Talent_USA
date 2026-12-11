@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS enquiries (
     jd_filename VARCHAR(255) NOT NULL DEFAULT '',
     jd_content_type VARCHAR(120) NOT NULL DEFAULT '',
     jd_data BYTEA,
+    staffing_status VARCHAR(32) NOT NULL DEFAULT 'new',
+    staffing_internal_notes TEXT NOT NULL DEFAULT '',
+    staffing_updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries (created_at DESC);
@@ -107,6 +110,9 @@ def init_sqlite():
             work_arrangement TEXT NOT NULL DEFAULT '', employment_type TEXT NOT NULL DEFAULT '',
             jd_filename TEXT NOT NULL DEFAULT '', jd_content_type TEXT NOT NULL DEFAULT '',
             jd_data BLOB,
+            staffing_status TEXT NOT NULL DEFAULT 'new',
+            staffing_internal_notes TEXT NOT NULL DEFAULT '',
+            staffing_updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries(created_at)")
@@ -149,6 +155,9 @@ def init_sqlite():
             ("jd_filename", "TEXT NOT NULL DEFAULT ''"),
             ("jd_content_type", "TEXT NOT NULL DEFAULT ''"),
             ("jd_data", "BLOB"),
+            ("staffing_status", "TEXT NOT NULL DEFAULT 'new'"),
+            ("staffing_internal_notes", "TEXT NOT NULL DEFAULT ''"),
+            ("staffing_updated_at", "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"),
             ("whatsapp_number", "TEXT NOT NULL DEFAULT ''"),
             ("resume_filename", "TEXT NOT NULL DEFAULT ''"),
             ("resume_content_type", "TEXT NOT NULL DEFAULT ''"),
@@ -222,6 +231,9 @@ async def lifespan(app: FastAPI):
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS jd_filename VARCHAR(255) NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS jd_content_type VARCHAR(120) NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS jd_data BYTEA")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS staffing_status VARCHAR(32) NOT NULL DEFAULT 'new'")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS staffing_internal_notes TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS staffing_updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP")
             conn.commit()
     else:
         init_sqlite()
