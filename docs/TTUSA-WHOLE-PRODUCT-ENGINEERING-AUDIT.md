@@ -181,3 +181,17 @@ Implementation evidence: `scripts/retention_cleanup.py`; tests: `tests/test_rete
 **Document owner:** Tech Talent USA  
 **Document status:** Living engineering audit; update findings and evidence after each phase.  
 **Important:** This document is an engineering assessment, not legal advice or a certification of security compliance.
+
+## 11. Delivery status — 11 December 2026
+
+| Phase | Status | Evidence / remaining gate |
+|---|---|---|
+| 0 — Audit baseline | Completed | This report and the phased findings register are in the repository. |
+| 1 — Critical workflow correctness | Deployed | Resume Intelligence now uses the recruiter cookie session; regression tests passed. |
+| 2 — Notification reliability | Deployed, scheduling pending | Durable candidate-profile outbox and bounded retries are live. The recurring Render worker still needs production database and Resend variables configured. A production job-application acknowledgement previously received Resend HTTP 403; provider reason must be verified. |
+| 3 — Browser QA and accessibility | Test framework deployed | Playwright smoke suite and browser CI job are merged. First main-branch browser execution and any resulting UI fixes remain to be completed. |
+| 4 — Data governance and operations | Retention utility deployed; automation pending | 365-day cleanup supports dry-run and explicit execution. Production dry-run review and secure recurring schedule are not yet configured; no production candidate records have been deleted. |
+| 5 — SEO foundation | Deployed | Public robots/sitemap and homepage canonical metadata are in production. Search Console and real crawler verification remain. |
+| 6 — Final release verification | In progress | Confirm production route/browser smoke results, email provider acceptance, database readiness, and rollback/restore evidence before closing the audit. |
+
+**Production data safety:** no existing jobs, applications, recruiter accounts, candidate records or resumes were deleted or rewritten during these phases. The retention script is not scheduled for destructive execution.
