@@ -14,7 +14,7 @@ EXPECTED_PUBLIC_NAV = [
 
 
 def test_public_navigation_matches_approved_site_map():
-    pages = ["/", "/about", "/services", "/how-we-work", "/present-future", "/privacy"]
+    pages = ["/", "/about", "/services", "/how-we-work", "/present-future", "/privacy", "/staffing-request"]
     with TestClient(main.app) as client:
         for path in pages:
             response = client.get(path)
@@ -35,3 +35,5 @@ def test_public_navigation_matches_approved_site_map():
                 actual.append((clean_label, href))
             assert actual == EXPECTED_PUBLIC_NAV, f"{path}: {actual}"
             assert "Job Requirements" not in nav_html
+            if path == "/staffing-request":
+                assert 'id="staffing-request-form"' in html
