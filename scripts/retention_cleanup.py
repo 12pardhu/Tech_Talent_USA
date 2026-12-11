@@ -111,7 +111,18 @@ def run_retention(*, execute: bool = False, as_of: datetime | None = None) -> di
                 WHERE application_id IN (SELECT id FROM applications WHERE {condition})""",
             (cutoff_iso,),
         )
+        application_outbox_count = _scalar(
+            conn,
+            f"""SELECT COUNT(*) FROM recruitment_notification_outbox
+                WHERE application_id IN (SELECT id FROM applications WHERE {condition})""",
+            (cutoff_iso,),
+        )
         if execute:
+            conn.execute(
+                f"""DELETE FROM recruitment_notification_outbox
+                    WHERE application_id IN (SELECT id FROM applications WHERE {condition})""",
+                (cutoff_iso,),
+            )
             conn.execute(
                 f"DELETE FROM candidate_report_tokens WHERE application_id IN (SELECT id FROM applications WHERE {condition})",
                 (cutoff_iso,),
@@ -144,6 +155,7 @@ def run_retention(*, execute: bool = False, as_of: datetime | None = None) -> di
         "candidate_details_eligible_or_deleted": details_count,
         "report_tokens_eligible_or_deleted": report_count,
         "followup_tokens_eligible_or_deleted": followup_count,
+        "application_notification_events_eligible_or_deleted": application_outbox_count,
         "jobs_and_recruiter_accounts_deleted": 0,
     }
     logger.info("Candidate retention job completed: %s", json.dumps(result, sort_keys=True))
