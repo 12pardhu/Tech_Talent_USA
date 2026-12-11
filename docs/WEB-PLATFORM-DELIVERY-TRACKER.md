@@ -16,7 +16,9 @@ This tracker distinguishes code present on the delivery branch from features tha
 - [x] Candidate profile metadata responses do not include stored resume bytes.
 - [x] Role-specific candidate form flow now creates the job application first, then stores the wider profile.
 - [x] Role-linked profile submissions validate that the selected job remains published.
-- [x] Generic profile notifications are suppressed for role-linked submissions to avoid duplicating the application notification.\n- [x] Repeat submissions with the same job, email and resume within 24 hours receive a safe duplicate response; prior applications are preserved.\n- [x] Uvicorn raw access logging is disabled; route-template-only request logs omit query strings and dynamic path values.
+- [x] Generic profile notifications are suppressed for role-linked submissions to avoid duplicating the application notification.
+- [x] Repeat submissions with the same job, email and resume within 24 hours receive a safe duplicate response; prior applications are preserved.
+- [x] Uvicorn raw access logging is disabled; route-template-only request logs omit query strings and dynamic path values.
 - [x] Synthetic API and navigation regression tests added.
 - [ ] CI green on the final branch head.
 - [ ] Browser test of recruiter sign-in, Candidate Profiles tab, profile detail and resume download.
