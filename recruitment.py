@@ -738,14 +738,14 @@ def send_application_followup_email(candidate_name: str, candidate_email: str, j
 @router.get("/candidate-followup/{token}")
 def candidate_followup_info(token: str):
     with connect() as conn:
-        row = conn.execute("""SELECT a.name,j.title,t.expires_at,t.submitted_at
+        row = conn.execute("""SELECT a.name,a.email,a.phone,j.title,t.expires_at,t.submitted_at
             FROM candidate_followup_tokens t JOIN applications a ON a.id=t.application_id
             JOIN jobs j ON j.id=a.job_id WHERE t.token_hash=?""", (token_digest(token),)).fetchone()
     if not row or row["expires_at"] <= now_iso():
         raise HTTPException(status_code=404, detail="This application link is invalid or expired.")
     if row["submitted_at"]:
         raise HTTPException(status_code=409, detail="Your details have already been submitted. Please contact our recruiting team if you need to update them.")
-    return {"candidate_name": row["name"], "job_title": row["title"]}
+    return {"candidate_name": row["name"], "email": row["email"], "phone": row["phone"], "job_title": row["title"]}
 
 @router.post("/candidate-followup/{token}")
 async def submit_candidate_followup(
@@ -843,7 +843,7 @@ def export_candidate_details_xlsx(user=Depends(require_recruiter)):
         cell.font=Font(bold=True,color="FFFFFF");cell.fill=PatternFill("solid",fgColor="17365D");cell.alignment=Alignment(wrap_text=True)
     for row in rows:
         values=[row.get(k) for k in ("application_id","candidate_name","contact","whatsapp_number","email","technology","linkedin","dob","current_location","current_visa","us_entry_date","entry_visa","updated_resume_name","submitted_at","job_id","job_title","status")]
-        ws.append([str(v) if v is not None else "" for v in values])
+        ws.append([("'"+str(v)) if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@")) else (str(v) if v is not None else "") for v in values])
     ws.freeze_panes="A2";ws.auto_filter.ref=ws.dimensions
     for col in ws.columns:
         letter=col[0].column_letter; ws.column_dimensions[letter].width=min(max(max(len(str(c.value or "")) for c in col)+2,14),34)
