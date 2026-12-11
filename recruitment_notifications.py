@@ -6,7 +6,10 @@ never persisted in the outbox. Resend idempotency makes ambiguous retries safe.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
+import hmac
 import logging
 import os
 import secrets
@@ -14,10 +17,19 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from notifications import _send_resend_email
-from recruitment import connect, token_digest
+from recruitment import TOKEN_PEPPER, connect, token_digest
 
 logger = logging.getLogger("tech_talent_usa.application_notifications")
 MAX_ATTEMPTS = 6
+
+
+def _stable_followup_token(outbox_id: int) -> str:
+    """Derive one opaque token per outbox event so provider retries reuse the same payload."""
+    if not TOKEN_PEPPER or len(TOKEN_PEPPER) < 32:
+        raise RuntimeError("RECRUITMENT_TOKEN_PEPPER must be configured with at least 32 characters.")
+    message = f"application-followup:{outbox_id}".encode("utf-8")
+    digest = hmac.new(TOKEN_PEPPER.encode("utf-8"), message, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
 def _candidate_ack(row: dict, followup_token: str) -> dict:
@@ -119,11 +131,14 @@ def process_application_notification(outbox_id: int) -> bool:
         }
         followup_token = None
         if event_type == "candidate_ack":
-            followup_token = secrets.token_urlsafe(36)
+            # Derive the same opaque token for every retry of this outbox event.
+            # Resend idempotency requires retries to reuse an identical request body.
+            followup_token = _stable_followup_token(outbox_id)
             digest = token_digest(followup_token)
             expires = (now + timedelta(days=30)).isoformat()
             conn.execute(
-                "INSERT INTO candidate_followup_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
+                """INSERT INTO candidate_followup_tokens(token_hash,application_id,expires_at)
+                   VALUES(?,?,?) ON CONFLICT(token_hash) DO NOTHING""",
                 (digest, application_id, expires),
             )
 
