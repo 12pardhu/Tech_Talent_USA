@@ -261,7 +261,43 @@ def token_digest(token: str) -> str:
         raise RuntimeError("RECRUITMENT_TOKEN_PEPPER must be configured with at least 32 characters.")
     return hmac.new(TOKEN_PEPPER.encode(), token.encode(), hashlib.sha256).hexdigest()
 
+def _validate_cookie_request_origin(request: Request):
+    """Reject cross-site state-changing requests authenticated by the recruiter cookie."""
+    if request.method.upper() in {"GET", "HEAD", "OPTIONS"}:
+        return
+    authorization = request.headers.get("authorization", "")
+    if authorization.lower().startswith("bearer "):
+        return
+    if not request.cookies.get("ttusa_recruiter_session"):
+        return
+
+    origin = request.headers.get("origin", "")
+    if not origin:
+        referer = request.headers.get("referer", "")
+        if referer:
+            parsed_referer = urlsplit(referer)
+            origin = f"{parsed_referer.scheme}://{parsed_referer.netloc}"
+
+    parsed_origin = urlsplit(origin)
+    request_origin = (
+        f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+        if parsed_origin.scheme and parsed_origin.netloc else ""
+    )
+    configured_origins = os.getenv(
+        "PUBLIC_ORIGINS",
+        "https://techtalentusa.com,https://www.techtalentusa.com,https://tech-talent-usa.onrender.com",
+    )
+    allowed_origins = {
+        item.strip().rstrip("/")
+        for item in configured_origins.split(",")
+        if item.strip()
+    }
+    if request_origin not in allowed_origins:
+        raise HTTPException(status_code=403, detail="Request origin is not allowed.")
+
+
 def require_recruiter(request: Request, authorization: Optional[str] = Header(default=None)):
+    _validate_cookie_request_origin(request)
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:].strip()
     else:
