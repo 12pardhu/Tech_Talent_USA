@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import time
 from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -27,9 +28,6 @@ DB_PATH = os.getenv("RECRUITMENT_DATABASE_PATH", str(Path(__file__).resolve().pa
 MAX_RESUME_BYTES = 5 * 1024 * 1024
 REPORT_TTL_HOURS = 72
 TOKEN_PEPPER = os.getenv("RECRUITMENT_TOKEN_PEPPER")
-LOGIN_ATTEMPTS: dict[str, list[float]] = {}
-APPLICATION_ATTEMPTS: dict[str, list[float]] = {}
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recruiters (
  id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE,
@@ -83,6 +81,14 @@ CREATE TABLE IF NOT EXISTS recruitment_audit (
  id INTEGER PRIMARY KEY AUTOINCREMENT, recruiter_id INTEGER, action TEXT NOT NULL,
  target_type TEXT NOT NULL, target_id INTEGER, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS request_rate_limits (
+ bucket_key TEXT NOT NULL,
+ action TEXT NOT NULL,
+ window_start BIGINT NOT NULL,
+ attempts INTEGER NOT NULL,
+ PRIMARY KEY (bucket_key, action)
+);
+CREATE INDEX IF NOT EXISTS idx_recruitment_rate_limits_window ON request_rate_limits (window_start);
 """
 
 RECRUITMENT_DATABASE_URL = os.getenv("RECRUITMENT_DATABASE_URL")
@@ -296,6 +302,41 @@ def _validate_cookie_request_origin(request: Request):
         raise HTTPException(status_code=403, detail="Request origin is not allowed.")
 
 
+def rate_limit_bucket_key(action: str, client_ip: str) -> str:
+    return token_digest(f"rate-limit:{action}:{client_ip}")
+
+
+def enforce_rate_limit(action: str, client_ip: str, limit: int, window_seconds: int, detail: str):
+    """Atomically count requests in the shared recruitment database across instances."""
+    bucket_key = rate_limit_bucket_key(action, client_ip)
+    window_start = int(time.time() // window_seconds) * window_seconds
+    row = None
+    with connect() as conn:
+        row = conn.execute(
+            """INSERT INTO request_rate_limits(bucket_key,action,window_start,attempts)
+               VALUES(?,?,?,1)
+               ON CONFLICT(bucket_key,action) DO UPDATE SET
+                 window_start=CASE WHEN request_rate_limits.window_start=excluded.window_start
+                                    THEN request_rate_limits.window_start ELSE excluded.window_start END,
+                 attempts=CASE WHEN request_rate_limits.window_start=excluded.window_start
+                               THEN request_rate_limits.attempts+1 ELSE 1 END
+               RETURNING attempts""",
+            (bucket_key, action, window_start),
+        ).fetchone()
+        conn.execute(
+            "DELETE FROM request_rate_limits WHERE window_start < ?",
+            (window_start - 86400,),
+        )
+        attempts = row[0]
+    if attempts > limit:
+        retry_after = max(1, window_start + window_seconds - int(time.time()))
+        raise HTTPException(
+            status_code=429,
+            detail=detail,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 def require_recruiter(request: Request, authorization: Optional[str] = Header(default=None)):
     _validate_cookie_request_origin(request)
     if authorization and authorization.startswith("Bearer "):
@@ -371,6 +412,8 @@ async def _read_post_model(request: Request, model):
 
 @router.post("/setup")
 async def setup_first_recruiter(request: Request):
+    ip = request.client.host if request.client else "unknown"
+    enforce_rate_limit("recruiter-setup", ip, 5, 600, "Too many setup attempts. Please wait 10 minutes.")
     payload = await _read_post_model(request, RecruiterSetup)
     expected = os.getenv("RECRUITMENT_SETUP_KEY")
     if not expected or not hmac.compare_digest(payload.setup_key, expected):
@@ -386,7 +429,9 @@ async def setup_first_recruiter(request: Request):
     return {"success": True, "message": "Initial recruiter account created."}
 
 @router.post("/recover")
-def recover_recruiter_password(payload: RecruiterRecovery):
+def recover_recruiter_password(request: Request, payload: RecruiterRecovery):
+    ip = request.client.host if request.client else "unknown"
+    enforce_rate_limit("recruiter-recovery", ip, 5, 600, "Too many recovery attempts. Please wait 10 minutes.")
     expected = os.getenv("RECRUITMENT_RECOVERY_KEY")
     if not expected or not hmac.compare_digest(payload.recovery_key, expected):
         raise HTTPException(status_code=403, detail="Account recovery is not enabled or the recovery key is invalid.")
@@ -406,17 +451,12 @@ def recover_recruiter_password(payload: RecruiterRecovery):
 async def recruiter_login(request: Request):
     payload = await _read_post_model(request, RecruiterLogin)
     ip = request.client.host if request.client else "unknown"
-    now = datetime.now(timezone.utc).timestamp()
-    attempts = [stamp for stamp in LOGIN_ATTEMPTS.get(ip, []) if now - stamp < 600]
-    if len(attempts) >= 8:
-        raise HTTPException(status_code=429, detail="Too many sign-in attempts. Please wait 10 minutes.")
-    attempts.append(now)
-    LOGIN_ATTEMPTS[ip] = attempts
+    enforce_rate_limit("recruiter-login", ip, 8, 600, "Too many sign-in attempts. Please wait 10 minutes.")
     with connect() as conn:
         row = conn.execute("SELECT * FROM recruiters WHERE email=?", (payload.email.lower().strip(),)).fetchone()
         if not row or not verify_secret(payload.password, row["password_hash"]):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
-        LOGIN_ATTEMPTS.pop(ip, None)
+        conn.execute("DELETE FROM request_rate_limits WHERE bucket_key=? AND action=?", (rate_limit_bucket_key("recruiter-login", ip), "recruiter-login"))
         token = secrets.token_urlsafe(40)
         expires = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
         conn.execute("INSERT INTO recruiter_sessions(token_hash,recruiter_id,expires_at) VALUES(?,?,?)",
@@ -660,6 +700,11 @@ async def apply_to_job(
     candidate_name = name.strip()
     if len(candidate_name) < 2:
         raise HTTPException(status_code=422, detail="Please enter your full name.")
+    client_ip = request.client.host if request.client else "unknown"
+    enforce_rate_limit(
+        "candidate-application", client_ip, 5, 600,
+        "Too many applications. Please wait a few minutes and try again.",
+    )
 
     filename = Path(resume.filename or "").name
     suffix = Path(filename).suffix.lower()
@@ -695,12 +740,6 @@ async def apply_to_job(
         except (zipfile.BadZipFile, ValueError, OSError):
             raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
 
-    client_ip = request.client.host if request.client else "unknown"
-    now = datetime.now(timezone.utc).timestamp()
-    attempts = [stamp for stamp in APPLICATION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
-    if len(attempts) >= 5:
-        raise HTTPException(status_code=429, detail="Too many applications. Please wait a few minutes and try again.")
-
     with connect() as conn:
         job = conn.execute(
             "SELECT id,title,location,skills FROM jobs WHERE id=? AND status='published'", (job_id,)
@@ -731,11 +770,6 @@ async def apply_to_job(
     timestamp = now_iso()
     expires = (datetime.now(timezone.utc) + timedelta(hours=REPORT_TTL_HOURS)).isoformat()
     digest = hashlib.sha256(data).hexdigest()
-    attempts.append(now)
-    APPLICATION_ATTEMPTS[client_ip] = attempts
-    if len(APPLICATION_ATTEMPTS) > 2000:
-        APPLICATION_ATTEMPTS.clear()
-
     followup_token = secrets.token_urlsafe(36)
     followup_digest = token_digest(followup_token)
     followup_expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()

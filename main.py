@@ -1,6 +1,9 @@
+import hashlib
+import hmac
 import logging
 import os
 import sqlite3
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -15,7 +18,6 @@ ROOT = Path(__file__).parent
 DATABASE_URL = os.getenv("DATABASE_URL")
 SQLITE_PATH = os.getenv("DATABASE_PATH", str(ROOT / "local_enquiries.db"))
 POOL = None
-SUBMISSION_ATTEMPTS = {}
 logger = logging.getLogger("tech_talent_usa")
 
 SCHEMA = """
@@ -35,6 +37,14 @@ CREATE TABLE IF NOT EXISTS enquiries (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries (created_at DESC);
+CREATE TABLE IF NOT EXISTS request_rate_limits (
+    bucket_key TEXT NOT NULL,
+    action TEXT NOT NULL,
+    window_start BIGINT NOT NULL,
+    attempts INTEGER NOT NULL,
+    PRIMARY KEY (bucket_key, action)
+);
+CREATE INDEX IF NOT EXISTS idx_request_rate_limits_window ON request_rate_limits (window_start);
 """
 
 class Enquiry(BaseModel):
@@ -60,6 +70,14 @@ def init_sqlite():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries(created_at)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS request_rate_limits (
+            bucket_key TEXT NOT NULL,
+            action TEXT NOT NULL,
+            window_start INTEGER NOT NULL,
+            attempts INTEGER NOT NULL,
+            PRIMARY KEY (bucket_key, action)
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_request_rate_limits_window ON request_rate_limits(window_start)")
         existing = {row[1] for row in conn.execute("PRAGMA table_info(enquiries)").fetchall()}
         for column, definition in (
             ("whatsapp_number", "TEXT NOT NULL DEFAULT ''"),
@@ -372,6 +390,48 @@ def deliver_notification(payload: dict):
 
 
 
+def consume_main_rate_limit(action: str, client_ip: str, limit: int, window_seconds: int, detail: str):
+    """Atomically enforce a shared rate limit using the website's persistent database."""
+    pepper = os.getenv("RATE_LIMIT_PEPPER") or os.getenv("RECRUITMENT_TOKEN_PEPPER")
+    if not pepper or len(pepper) < 32:
+        logger.error("Rate limiting unavailable: RATE_LIMIT_PEPPER/RECRUITMENT_TOKEN_PEPPER is missing or too short.")
+        raise HTTPException(status_code=503, detail="Submissions are temporarily unavailable. Please try again later.")
+    bucket_key = hmac.new(
+        pepper.encode("utf-8"),
+        f"{action}:{client_ip}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    window_start = int(time.time() // window_seconds) * window_seconds
+    sql = """INSERT INTO request_rate_limits(bucket_key,action,window_start,attempts)
+             VALUES(%s,%s,%s,1)
+             ON CONFLICT(bucket_key,action) DO UPDATE SET
+               window_start=CASE WHEN request_rate_limits.window_start=EXCLUDED.window_start
+                                  THEN request_rate_limits.window_start ELSE EXCLUDED.window_start END,
+               attempts=CASE WHEN request_rate_limits.window_start=EXCLUDED.window_start
+                             THEN request_rate_limits.attempts+1 ELSE 1 END
+             RETURNING attempts"""
+    if POOL is not None:
+        with POOL.connection() as conn:
+            row = conn.execute(sql, (bucket_key, action, window_start)).fetchone()
+            conn.execute("DELETE FROM request_rate_limits WHERE window_start < %s", (window_start - 86400,))
+            conn.commit()
+            attempts = row[0]
+    else:
+        with sqlite3.connect(SQLITE_PATH) as conn:
+            row = conn.execute(
+                sql.replace("%s", "?"), (bucket_key, action, window_start)
+            ).fetchone()
+            conn.execute("DELETE FROM request_rate_limits WHERE window_start < ?", (window_start - 86400,))
+            attempts = row[0]
+    if attempts > limit:
+        retry_after = max(1, window_start + window_seconds - int(time.time()))
+        raise HTTPException(
+            status_code=429,
+            detail=detail,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 @app.post("/api/enquiries", status_code=201)
 async def submit_enquiry(
     request: Request,
@@ -396,14 +456,10 @@ async def submit_enquiry(
     if not consent:
         raise HTTPException(status_code=422, detail="Please confirm the privacy notice before submitting.")
     client_ip = request.client.host if request.client else "unknown"
-    now = __import__("time").time()
-    recent = [stamp for stamp in SUBMISSION_ATTEMPTS.get(client_ip, []) if now - stamp < 600]
-    if len(recent) >= 5:
-        raise HTTPException(status_code=429, detail="Too many submissions. Please wait a few minutes and try again.")
-    recent.append(now)
-    SUBMISSION_ATTEMPTS[client_ip] = recent
-    if len(SUBMISSION_ATTEMPTS) > 2000:
-        SUBMISSION_ATTEMPTS.clear()
+    consume_main_rate_limit(
+        "candidate-profile", client_ip, 5, 600,
+        "Too many submissions. Please wait a few minutes and try again.",
+    )
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
         raise HTTPException(status_code=422, detail="Please enter a valid email address.")
 
