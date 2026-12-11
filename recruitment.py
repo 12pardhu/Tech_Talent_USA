@@ -727,7 +727,7 @@ async def apply_to_job(
     if not consent:
         raise HTTPException(status_code=422, detail="Consent is required.")
     email = email.strip().lower()
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+    if not is_valid_email_address(email):
         raise HTTPException(status_code=422, detail="Please enter a valid email address.")
     candidate_name = name.strip()
     if len(candidate_name) < 2:
@@ -937,7 +937,7 @@ async def submit_candidate_followup(
     client_ip = request.client.host if request.client else "unknown"
     enforce_rate_limit("candidate-followup", client_ip, 5, 600, "Too many follow-up submissions. Please wait 10 minutes.")
     email = email.strip().lower()
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+    if not is_valid_email_address(email):
         raise HTTPException(status_code=422, detail="Enter a valid email address.")
     for value, label in ((dob,"DOB"),(us_entry_date,"US entry date")):
         try: datetime.strptime(value, "%d/%m/%Y")
