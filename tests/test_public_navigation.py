@@ -30,6 +30,7 @@ def test_public_navigation_matches_approved_site_map():
                 nav_html,
                 flags=re.DOTALL,
             ):
+                label = re.sub(r'<span aria-hidden="true">.*?</span>', "", label, flags=re.DOTALL)
                 clean_label = re.sub(r"<[^>]+>", "", label).strip()
                 actual.append((clean_label, href))
             assert actual == EXPECTED_PUBLIC_NAV, f"{path}: {actual}"
