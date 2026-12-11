@@ -152,3 +152,49 @@ def test_job_linked_profile_skips_duplicate_generic_notifications(tmp_path, monk
             "match_job_id": "999999",
         }, files={"resume": ("synthetic.pdf", _pdf_bytes(), "application/pdf")})
         assert invalid.status_code == 422
+
+
+def _docx_bytes():
+    from docx import Document
+
+    stream = io.BytesIO()
+    document = Document()
+    document.add_paragraph("Synthetic candidate resume for upload validation.")
+    document.save(stream)
+    return stream.getvalue()
+
+
+def test_public_profile_validates_docx_archive_before_storage(tmp_path, monkeypatch):
+    import main
+    import recruitment
+
+    monkeypatch.setattr(main, "process_outbox_event", lambda outbox_id: True)
+    monkeypatch.setattr(main, "DATABASE_URL", None)
+    monkeypatch.setattr(main, "POOL", None)
+    monkeypatch.setattr(main, "SQLITE_PATH", str(tmp_path / "enquiries.sqlite3"))
+    monkeypatch.setattr(recruitment, "RECRUITMENT_DATABASE_URL", None)
+    monkeypatch.setattr(recruitment, "DB_PATH", str(tmp_path / "recruitment.sqlite3"))
+    monkeypatch.setenv("RATE_LIMIT_PEPPER", "profile-test-rate-limit-pepper-0123456789")
+
+    with TestClient(main.app, base_url="https://techtalentusa.com") as client:
+        fields = {
+            "name": "Synthetic DOCX Candidate",
+            "email": "docx-candidate@example.test",
+            "phone": "5550110",
+            "skills": "Python, DOCX validation",
+            "consent": "true",
+        }
+        malformed = client.post(
+            "/api/enquiries", data=fields,
+            files={"resume": ("broken.docx", b"PK\x03\x04not-a-valid-zip-package",
+                              "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert malformed.status_code == 400
+        assert "invalid" in malformed.json()["detail"].lower()
+
+        valid = client.post(
+            "/api/enquiries", data=fields,
+            files={"resume": ("candidate.docx", _docx_bytes(),
+                              "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert valid.status_code == 201, valid.text

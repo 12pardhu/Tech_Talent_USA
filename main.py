@@ -22,6 +22,35 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 SQLITE_PATH = os.getenv("DATABASE_PATH", str(ROOT / "local_enquiries.db"))
 POOL = None
 logger = logging.getLogger("tech_talent_usa")
+
+
+def _is_safe_docx_package(data: bytes) -> bool:
+    """Reject malformed, encrypted, or oversized DOCX ZIP packages before storage."""
+    import io
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            names = {entry.filename for entry in entries}
+            expanded_size = sum(entry.file_size for entry in entries)
+            suspicious_ratio = any(
+                entry.file_size > 1024 * 1024
+                and entry.file_size / max(entry.compress_size, 1) > 1000
+                for entry in entries
+            )
+            if (
+                "[Content_Types].xml" not in names
+                or "word/document.xml" not in names
+                or len(entries) > 2000
+                or expanded_size > 25 * 1024 * 1024
+                or suspicious_ratio
+                or any(entry.flag_bits & 0x1 for entry in entries)
+            ):
+                return False
+            return archive.testzip() is None
+    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError):
+        return False
 # Uvicorn's default access formatter logs the raw request target, including query strings.
 # Disable it and emit route-template-only request logs below.
 logging.getLogger("uvicorn.access").disabled = True
@@ -480,8 +509,8 @@ async def submit_enquiry(
                 raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid PDF.")
             resume_content_type = "application/pdf"
         else:
-            if not resume_bytes.startswith(b"PK\x03\x04"):
-                raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid DOCX document.")
+            if not resume_bytes.startswith(b"PK\x03\x04") or not _is_safe_docx_package(resume_bytes):
+                raise HTTPException(status_code=400, detail="The uploaded DOCX file is invalid or exceeds safety limits.")
             resume_content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
     if match_job_id.strip():
