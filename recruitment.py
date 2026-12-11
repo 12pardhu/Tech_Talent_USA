@@ -393,7 +393,13 @@ async def recruiter_login(request: Request):
             httponly=True, secure=True, samesite="strict", path="/",
         )
         return response
-    return {"access_token": token, "token_type": "bearer", "expires_at": expires}
+    from fastapi.responses import JSONResponse
+    response = JSONResponse({"success": True, "expires_at": expires})
+    response.set_cookie(
+        "ttusa_recruiter_session", token, max_age=8 * 60 * 60,
+        httponly=True, secure=True, samesite="strict", path="/",
+    )
+    return response
 
 @router.post("/logout")
 def recruiter_logout(request: Request, user=Depends(require_recruiter), authorization: Optional[str] = Header(default=None)):
