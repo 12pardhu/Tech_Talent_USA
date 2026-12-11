@@ -200,6 +200,19 @@ async def lifespan(app: FastAPI):
             conn.commit()
     else:
         init_sqlite()
+    if os.getenv("ENABLE_STARTUP_DATA_AUDIT", "").strip().lower() in {"1", "true", "yes"}:
+        try:
+            from scripts.audit_recruiter_job_ownership import run_ownership_audit
+            from scripts.retention_cleanup import run_retention
+
+            retention_result = await asyncio.to_thread(run_retention, execute=False)
+            ownership_result = await asyncio.to_thread(run_ownership_audit)
+            logger.info(
+                "Read-only startup data audit completed; retention=%s ownership=%s",
+                retention_result, ownership_result,
+            )
+        except Exception:
+            logger.exception("Read-only startup data audit failed; no records were changed")
     if os.getenv("ENABLE_NOTIFICATION_WORKER", "").strip().lower() in {"1", "true", "yes"}:
         notification_task = asyncio.create_task(_notification_worker_loop())
         logger.info("Durable notification worker enabled")
