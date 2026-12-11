@@ -31,9 +31,11 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
     monkeypatch.setattr(main, "SQLITE_PATH", str(tmp_path / "enquiries.sqlite3"))
     monkeypatch.setattr(main, "DATABASE_URL", None)
     monkeypatch.setenv("RECRUITMENT_SETUP_KEY", "setup-test-key-value-0123456789")
+    monkeypatch.setenv("RECRUITMENT_TOKEN_PEPPER", "api-test-pepper-value-0123456789abcdef012345")
     monkeypatch.setenv("RECRUITMENT_STAGING_MODE", "true")
 
-    with TestClient(main.app) as client:
+    with TestClient(main.app, base_url="https://techtalentusa.com",
+                    headers={"Origin": "https://techtalentusa.com"}) as client:
         setup = client.post("/api/v1/recruitment/setup", json={
             "email": "qa@example.com",
             "password": "Secure-Test-Password-123!",
@@ -41,12 +43,21 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         })
         assert setup.status_code == 200
 
+        # Unauthenticated calls must fail before recruiter login.
+        assert client.post(
+            "/api/v1/recruitment/jobs/parse",
+            files={"jd_file": ("not-a-jd.txt", b"plain text", "text/plain")},
+        ).status_code == 401
+
         login = client.post("/api/v1/recruitment/login", json={
             "email": "qa@example.com",
             "password": "Secure-Test-Password-123!",
         })
         assert login.status_code == 200
-        headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+        assert "access_token" not in login.json()
+        cookie = login.headers.get("set-cookie", "").lower()
+        assert "httponly" in cookie and "secure" in cookie and "samesite=strict" in cookie
+        headers = {}
 
         parsed_jd = client.post(
             "/api/v1/recruitment/jobs/parse", headers=headers,
@@ -56,10 +67,6 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         assert parsed_jd.status_code == 200, parsed_jd.text
         assert "FastAPI" in parsed_jd.json()["extracted_text"]
         assert "FastAPI" in parsed_jd.json()["suggested_skills"]
-        assert client.post(
-            "/api/v1/recruitment/jobs/parse",
-            files={"jd_file": ("not-a-jd.txt", b"plain text", "text/plain")},
-        ).status_code == 401
 
         job = client.post("/api/v1/recruitment/jobs", headers=headers, json={
             "title": "Python API Engineer",

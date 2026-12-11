@@ -34,7 +34,6 @@ def recruitment_module(tmp_path, monkeypatch):
              recruitment.now_iso(), recruitment.now_iso()),
         )
         job_id = cur.fetchone()["id"]
-    recruitment.APPLICATION_ATTEMPTS.clear()
     return recruitment, job_id
 
 
