@@ -43,6 +43,16 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         })
         assert setup.status_code == 200
 
+        # Legacy bearer tokens and pre-rotation cookies must no longer authenticate.
+        assert client.get(
+            "/api/v1/recruitment/recruiter/me",
+            headers={"Authorization": "Bearer legacy-session-token"},
+        ).status_code == 401
+        assert client.get(
+            "/api/v1/recruitment/recruiter/me",
+            headers={"Cookie": "ttusa_recruiter_session=legacy-session-token"},
+        ).status_code == 401
+
         # Unauthenticated calls must fail before recruiter login.
         assert client.post(
             "/api/v1/recruitment/jobs/parse",
