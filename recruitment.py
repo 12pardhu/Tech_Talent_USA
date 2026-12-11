@@ -803,7 +803,19 @@ async def apply_to_job(
     timestamp = now_iso()
     expires = (datetime.now(timezone.utc) + timedelta(hours=REPORT_TTL_HOURS)).isoformat()
     digest = hashlib.sha256(data).hexdigest()
+    duplicate_cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     with connect() as conn:
+        duplicate = conn.execute(
+            """SELECT id FROM applications
+               WHERE job_id=? AND lower(email)=? AND resume_sha256=? AND created_at>=?
+               ORDER BY created_at DESC LIMIT 1""",
+            (job_id, email, digest, duplicate_cutoff),
+        ).fetchone()
+        if duplicate:
+            raise HTTPException(
+                status_code=409,
+                detail="You have already submitted this resume for this role recently. Your earlier application is saved and has not been replaced. Contact the recruiting team if you need to update it.",
+            )
         cur = conn.execute(
             """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,
                        consent_at,status,resume_text,match_score,match_details,created_at)
@@ -1488,4 +1500,88 @@ async def create_resume_intelligence_draft(
         output,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": f'attachment; filename="{safe_base}-jd-review-draft.docx"'}
+    )
+
+
+# Candidate profile inbox ---------------------------------------------------
+# Public profile submissions live in the website enquiries database, separate
+# from job applications. These recruiter-only read endpoints expose only the
+# minimum metadata needed to review a profile and stream its resume on demand.
+def _website_candidate_profiles(profile_id: int | None = None, include_resume: bool = False):
+    import main as website_main
+
+    columns = (
+        "id, contact AS name, email, phone, whatsapp_number, experience, "
+        "location, skills, message, resume_filename, created_at"
+    )
+    if include_resume:
+        columns += ", resume_data"
+    sql = (
+        f"SELECT {columns} FROM enquiries "
+        "WHERE company='Candidate profile'"
+    )
+    params = ()
+    if profile_id is not None:
+        sql += " AND id=%s" if website_main.POOL is not None else " AND id=?"
+        params = (profile_id,)
+    sql += " ORDER BY created_at DESC"
+    if profile_id is not None:
+        sql += " LIMIT 1"
+
+    if website_main.POOL is not None:
+        with website_main.POOL.connection() as conn:
+            cursor = conn.execute(sql, params)
+            names = [column.name for column in cursor.description]
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    with sqlite3.connect(website_main.SQLITE_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+@router.get("/recruiter/profiles")
+def recruiter_candidate_profiles(user=Depends(require_recruiter)):
+    profiles = _website_candidate_profiles()
+    record_audit_event(user["id"], "candidate_profile.list", "candidate_profile")
+    safe_profiles = []
+    for profile in profiles:
+        profile["has_resume"] = bool(profile.get("resume_filename"))
+        safe_profiles.append(profile)
+    return safe_profiles
+
+
+@router.get("/recruiter/profiles/{profile_id}")
+def recruiter_candidate_profile_detail(profile_id: int, user=Depends(require_recruiter)):
+    profiles = _website_candidate_profiles(profile_id)
+    if not profiles:
+        raise HTTPException(status_code=404, detail="Candidate profile not found.")
+    profile = profiles[0]
+    record_audit_event(user["id"], "candidate_profile.view", "candidate_profile", profile_id)
+    profile["has_resume"] = bool(profile.get("resume_filename"))
+    return profile
+
+
+@router.get("/recruiter/profiles/{profile_id}/resume")
+def recruiter_candidate_profile_resume(profile_id: int, user=Depends(require_recruiter)):
+    from fastapi.responses import Response
+
+    profiles = _website_candidate_profiles(profile_id, include_resume=True)
+    if not profiles or not profiles[0].get("resume_data"):
+        raise HTTPException(status_code=404, detail="Candidate resume not found.")
+    profile = profiles[0]
+    record_audit_event(user["id"], "candidate_profile.resume_download", "candidate_profile", profile_id)
+    filename = Path(str(profile.get("resume_filename") or "candidate-resume").replace("\\\\", "/")).name
+    filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename).strip(" .")[:180] or "candidate-resume"
+    media_type = (
+        "application/pdf" if filename.lower().endswith(".pdf")
+        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    return Response(
+        content=profile["resume_data"],
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )

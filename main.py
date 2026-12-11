@@ -22,6 +22,9 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 SQLITE_PATH = os.getenv("DATABASE_PATH", str(ROOT / "local_enquiries.db"))
 POOL = None
 logger = logging.getLogger("tech_talent_usa")
+# Uvicorn's default access formatter logs the raw request target, including query strings.
+# Disable it and emit route-template-only request logs below.
+logging.getLogger("uvicorn.access").disabled = True
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS enquiries (
@@ -233,6 +236,29 @@ app = FastAPI(title="Tech Talent USA", lifespan=lifespan)
 app.include_router(recruitment_router)
 
 @app.middleware("http")
+async def safe_request_logging(request: Request, call_next):
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        route = request.scope.get("route")
+        route_template = getattr(route, "path", "/unmatched")
+        logger.exception(
+            "http_request_failed method=%s route=%s",
+            request.method, route_template,
+        )
+        raise
+    route = request.scope.get("route")
+    route_template = getattr(route, "path", "/unmatched")
+    duration_ms = round((time.perf_counter() - started) * 1000)
+    logger.info(
+        "http_request method=%s route=%s status=%s duration_ms=%s",
+        request.method, route_template, response.status_code, duration_ms,
+    )
+    return response
+
+
+@app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -423,6 +449,7 @@ async def submit_enquiry(
     message: str = Form("", max_length=3000),
     consent: bool = Form(False),
     website: str = Form("", max_length=300),
+    match_job_id: str = Form("", max_length=32),
     resume: Optional[UploadFile] = File(None),
 ):
     if website.strip():
@@ -457,6 +484,20 @@ async def submit_enquiry(
                 raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid DOCX document.")
             resume_content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
+    if match_job_id.strip():
+        try:
+            selected_job_id = int(match_job_id)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Please select a valid published job.")
+        from recruitment import connect as connect_recruitment
+        with connect_recruitment() as recruitment_conn:
+            selected_job = recruitment_conn.execute(
+                "SELECT id FROM jobs WHERE id=? AND status='published'",
+                (selected_job_id,),
+            ).fetchone()
+        if not selected_job:
+            raise HTTPException(status_code=422, detail="That job is no longer available. Refresh the jobs list and try again.")
+
     values = {
         "name": name.strip(),
         "email": email.strip(),
@@ -471,7 +512,9 @@ async def submit_enquiry(
     }
 
     outbox_ids = []
-    event_types = ["admin_profile", "candidate_ack"]
+    # A role-specific application has its own durable notification outbox.
+    # Do not enqueue duplicate generic profile emails for the same submission.
+    event_types = [] if match_job_id.strip() else ["admin_profile", "candidate_ack"]
     if POOL is not None:
         with POOL.connection() as conn:
             row = conn.execute(

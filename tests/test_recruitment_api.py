@@ -172,6 +172,14 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
                               "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
         )
         assert response.status_code == 201, response.text
+        duplicate_response = client.post(
+            f"/api/v1/recruitment/jobs/{job_id}/applications",
+            data={"name": "Synthetic Candidate", "email": "candidate@example.com", "phone": "5550100", "consent": "true"},
+            files={"resume": ("synthetic.docx", _resume_bytes(),
+                              "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert duplicate_response.status_code == 409, duplicate_response.text
+        assert "already submitted" in duplicate_response.json()["detail"].lower()
         report_token = response.json()["report_token"]
         assert response.json()["followup_email_sent"] is False
         assert response.json()["notifications_queued"] is True
