@@ -1518,7 +1518,7 @@ def _website_candidate_profiles(profile_id: int | None = None, include_resume: b
         columns += ", resume_data"
     sql = (
         f"SELECT {columns} FROM enquiries "
-        "WHERE company='Candidate profile'"
+        "WHERE enquiry_type='candidate_profile'"
     )
     params = ()
     if profile_id is not None:
