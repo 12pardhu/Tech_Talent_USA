@@ -18,7 +18,6 @@ ROOT = Path(__file__).parent
 DATABASE_URL = os.getenv("DATABASE_URL")
 SQLITE_PATH = os.getenv("DATABASE_PATH", str(ROOT / "local_enquiries.db"))
 POOL = None
-SUBMISSION_ATTEMPTS = {}
 logger = logging.getLogger("tech_talent_usa")
 
 SCHEMA = """
