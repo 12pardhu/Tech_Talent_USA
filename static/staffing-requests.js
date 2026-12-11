@@ -54,10 +54,38 @@
     <p><strong>Required skills:</strong> ${escapeHtml(item.skills)}</p>
     <p><strong>Additional details:</strong> ${escapeHtml(item.message||"None provided")}</p>
     <p><strong>JD:</strong> ${escapeHtml(item.jd_filename||"Not attached")}</p>
-    <p class="hint">Received: ${new Date(item.created_at).toLocaleString()}</p>
+    <p class="hint">Received: ${new Date(item.created_at).toLocaleString()} · Updated: ${new Date(item.staffing_updated_at||item.created_at).toLocaleString()}</p>
+    <label>Request status<select id="staffingRequestStatus">
+     <option value="new" ${item.staffing_status==="new"?"selected":""}>New</option>
+     <option value="reviewing" ${item.staffing_status==="reviewing"?"selected":""}>Reviewing</option>
+     <option value="in_progress" ${item.staffing_status==="in_progress"?"selected":""}>In progress</option>
+     <option value="filled" ${item.staffing_status==="filled"?"selected":""}>Filled</option>
+     <option value="closed" ${item.staffing_status==="closed"?"selected":""}>Closed</option>
+    </select></label>
+    <label>Internal recruiter notes<textarea id="staffingRequestNotes" rows="3" maxlength="3000">${escapeHtml(item.staffing_internal_notes||"")}</textarea></label>
+    <button type="button" id="saveStaffingRequest">Save request update</button>
     ${item.has_jd?'<button type="button" id="downloadStaffingJd">Download Job Description</button>':""}
    `;
    document.querySelector("#staffingRequestBack").addEventListener("click",()=>{detail.hidden=true;});
+   document.querySelector("#saveStaffingRequest").addEventListener("click",async()=>{
+    const saveButton=document.querySelector("#saveStaffingRequest");
+    saveButton.disabled=true;
+    try{
+     const response=await fetch(API+"/recruiter/staffing-requests/"+encodeURIComponent(id)+"/status",{
+      method:"PATCH",credentials:"same-origin",
+      headers:{"Content-Type":"application/json","Accept":"application/json"},
+      body:JSON.stringify({
+       status:document.querySelector("#staffingRequestStatus").value,
+       internal_notes:document.querySelector("#staffingRequestNotes").value
+      })
+     });
+     let result={};try{result=await response.json();}catch{}
+     if(!response.ok)throw new Error(result.detail||"Could not update staffing request.");
+     await load();
+     await showDetail(id);
+    }catch(error){alert(error.message);}
+    finally{saveButton.disabled=false;}
+   });
    const download=document.querySelector("#downloadStaffingJd");
    if(download)download.addEventListener("click",async()=>{
     try{
