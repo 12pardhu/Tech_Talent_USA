@@ -1,6 +1,8 @@
 import os
 
 import pytest
+
+pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import sync_playwright
 
 BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000")
