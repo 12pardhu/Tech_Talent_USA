@@ -1588,13 +1588,18 @@ def recruiter_candidate_profile_resume(profile_id: int, user=Depends(require_rec
 
 
 # Client staffing requests --------------------------------------------------
+class StaffingRequestUpdate(BaseModel):
+    status: str = Field(..., pattern="^(new|reviewing|in_progress|filled|closed)$")
+    internal_notes: str = Field(default="", max_length=3000)
+
+
 def _website_staffing_requests(request_id: int | None = None, include_jd: bool = False):
     import main as website_main
 
     columns = (
         "id, company, contact, email, phone, job_title, skills, experience, "
         "location, positions, message, work_arrangement, employment_type, "
-        "jd_filename, created_at"
+        "jd_filename, staffing_status, staffing_internal_notes, staffing_updated_at, created_at"
     )
     if include_jd:
         columns += ", jd_data"
@@ -1662,3 +1667,40 @@ def recruiter_staffing_request_jd(request_id: int, user=Depends(require_recruite
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.patch("/recruiter/staffing-requests/{request_id}/status")
+def update_recruiter_staffing_request_status(
+    request_id: int,
+    payload: StaffingRequestUpdate,
+    user=Depends(require_recruiter),
+):
+    import main as website_main
+
+    if website_main.POOL is not None:
+        with website_main.POOL.connection() as conn:
+            row = conn.execute(
+                """UPDATE enquiries
+                   SET staffing_status=%s, staffing_internal_notes=%s,
+                       staffing_updated_at=CURRENT_TIMESTAMP
+                   WHERE id=%s AND enquiry_type='staffing_request'
+                   RETURNING id""",
+                (payload.status, payload.internal_notes.strip(), request_id),
+            ).fetchone()
+            conn.commit()
+    else:
+        with sqlite3.connect(website_main.SQLITE_PATH) as conn:
+            row = conn.execute(
+                """UPDATE enquiries
+                   SET staffing_status=?, staffing_internal_notes=?,
+                       staffing_updated_at=CURRENT_TIMESTAMP
+                   WHERE id=? AND enquiry_type='staffing_request'""",
+                (payload.status, payload.internal_notes.strip(), request_id),
+            )
+            changed = row.rowcount
+            row = (request_id,) if changed else None
+
+    if not row:
+        raise HTTPException(status_code=404, detail="Staffing request not found.")
+    record_audit_event(user["id"], "staffing_request.status_update", "staffing_request", request_id)
+    return {"success": True, "status": payload.status, "message": "Staffing request updated."}
