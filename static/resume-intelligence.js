@@ -1,10 +1,12 @@
 (()=>{
-const API="/api/v1/recruitment", $=s=>document.querySelector(s), token=()=>sessionStorage.getItem("ttusa_recruiter_token")||"";
+const API="/api/v1/recruitment", $=s=>document.querySelector(s);
 const app=$("#ri-app"), authMessage=$("#ri-auth-message");
-if(!token()){app.hidden=true;authMessage.hidden=false;return}
+app.hidden=true;authMessage.hidden=false;authMessage.textContent="Checking your recruiter session…";
 let lastAnalysis=null;
 function message(text,ok=false){const el=$("#ri-message");el.textContent=text;el.className="message"+(ok?" success":"")}
-async function api(path,options={}){const response=await fetch(API+path,{...options,headers:{...(options.headers||{}),Authorization:"Bearer "+token()}});let data={};try{data=await response.json()}catch{}if(!response.ok)throw Error(data.detail||"Request failed ("+response.status+")");return data}
+async function api(path,options={}){const response=await fetch(API+path,{...options,credentials:"same-origin",headers:{...(options.headers||{})}});let data={};try{data=await response.json()}catch{}if(!response.ok)throw Error(data.detail||"Request failed ("+response.status+")");return data}
+async function bootstrap(){try{await api("/recruiter/me");app.hidden=false;authMessage.hidden=true}catch(error){app.hidden=true;authMessage.hidden=false;authMessage.textContent="Your recruiter session is not active. Sign in to the recruiter workspace, then reopen Resume Intelligence."}}
+
 $("#ri-jd-file").addEventListener("change",async event=>{
  const file=event.target.files[0];if(!file)return;const status=$("#ri-jd-status");status.textContent="Extracting job description…";
  const form=new FormData();form.append("jd_file",file);
@@ -43,9 +45,10 @@ $("#ri-download").addEventListener("click",async()=>{
  const resume=$("#ri-resume").files[0],draft=$("#ri-draft-text").value.trim();if(!lastAnalysis||!resume||!draft){$("#ri-export-status").textContent="Run the analysis and review the draft first.";return}
  const form=new FormData();form.append("jd_text",$("#ri-jd-text").value.trim());form.append("resume_file",resume);form.append("draft_text",draft);
  const button=$("#ri-download");button.disabled=true;button.textContent="Preparing DOCX…";
- try{const response=await fetch(API+"/resume-intelligence/draft",{method:"POST",headers:{Authorization:"Bearer "+token()},body:form});if(!response.ok){let detail="Could not generate the updated resume.";try{detail=(await response.json()).detail||detail}catch{}throw Error(detail)}
+ try{const response=await fetch(API+"/resume-intelligence/draft",{method:"POST",credentials:"same-origin",body:form});if(!response.ok){let detail="Could not generate the updated resume.";try{detail=(await response.json()).detail||detail}catch{}throw Error(detail)}
  const blob=await response.blob(),url=URL.createObjectURL(blob),anchor=document.createElement("a");anchor.href=url;anchor.download=(resume.name.replace(/\.(pdf|docx)$/i,"")||"candidate")+"-updated-resume.docx";document.body.appendChild(anchor);anchor.click();anchor.remove();URL.revokeObjectURL(url);$("#ri-export-status").textContent="Updated resume downloaded.";
  }catch(error){$("#ri-export-status").textContent=error.message}
  finally{button.disabled=false;button.textContent="Download updated resume (DOCX)"}
 });
+bootstrap();
 })();

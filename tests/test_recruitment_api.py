@@ -78,6 +78,28 @@ def test_end_to_end_recruiter_job_application_and_private_report(tmp_path, monke
         assert "FastAPI" in parsed_jd.json()["extracted_text"]
         assert "FastAPI" in parsed_jd.json()["suggested_skills"]
 
+        # Resume Intelligence must use the same HttpOnly cookie session as the workspace.
+        resume_file = ("candidate.docx", _resume_bytes(),
+                       "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        jd_data = {"jd_text": "Python engineer building FastAPI services and PostgreSQL applications.",
+                   "required_skills": "Python, FastAPI, PostgreSQL"}
+        analysis = client.post(
+            "/api/v1/recruitment/resume-intelligence/analyze",
+            data=jd_data, files={"resume_file": resume_file},
+        )
+        assert analysis.status_code == 200, analysis.text
+        assert analysis.json()["skills"]
+
+        draft = client.post(
+            "/api/v1/recruitment/resume-intelligence/draft",
+            data={**jd_data, "draft_text": "Senior Python engineer with FastAPI and PostgreSQL experience."},
+            files={"resume_file": ("candidate.docx", _resume_bytes(),
+                                   "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert draft.status_code == 200, draft.text
+        assert "application/vnd.openxmlformats-officedocument.wordprocessingml.document" in draft.headers["content-type"]
+        assert draft.content[:2] == b"PK"
+
         job = client.post("/api/v1/recruitment/jobs", headers=headers, json={
             "title": "Python API Engineer",
             "location": "Texas",
