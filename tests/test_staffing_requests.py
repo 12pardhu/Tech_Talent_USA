@@ -86,7 +86,23 @@ def test_staffing_request_is_persisted_not_public_and_recruiter_can_review(tmp_p
         detail = client.get(f"/api/v1/recruitment/recruiter/staffing-requests/{request_id}")
         assert detail.status_code == 200, detail.text
         assert detail.json()["skills"] == "Python, FastAPI, PostgreSQL, AWS"
+        assert detail.json()["staffing_status"] == "new"
         assert "jd_data" not in detail.json()
+
+        updated = client.patch(
+            f"/api/v1/recruitment/recruiter/staffing-requests/{request_id}/status",
+            json={"status": "reviewing", "internal_notes": "Synthetic QA review note."},
+        )
+        assert updated.status_code == 200, updated.text
+        refreshed = client.get(f"/api/v1/recruitment/recruiter/staffing-requests/{request_id}")
+        assert refreshed.json()["staffing_status"] == "reviewing"
+        assert refreshed.json()["staffing_internal_notes"] == "Synthetic QA review note."
+
+        invalid_status = client.patch(
+            f"/api/v1/recruitment/recruiter/staffing-requests/{request_id}/status",
+            json={"status": "delete_all", "internal_notes": ""},
+        )
+        assert invalid_status.status_code == 422
 
         download = client.get(f"/api/v1/recruitment/recruiter/staffing-requests/{request_id}/jd")
         assert download.status_code == 200
