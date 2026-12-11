@@ -68,6 +68,11 @@ def _seed_retention_databases(tmp_path, monkeypatch):
 
         old_app_id = app_ids["old-app@example.test"]
         conn.execute(
+            """INSERT INTO recruitment_notification_outbox(application_id,event_type,status,created_at)
+               VALUES(?,?,?,?)""",
+            (old_app_id, "candidate_ack", "pending", old),
+        )
+        conn.execute(
             "INSERT INTO candidate_report_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
             ("report-hash", old_app_id, recent),
         )
@@ -105,6 +110,7 @@ def test_retention_dry_run_does_not_delete_candidate_records(tmp_path, monkeypat
     assert result["candidate_details_eligible_or_deleted"] == 1
     assert result["report_tokens_eligible_or_deleted"] == 1
     assert result["followup_tokens_eligible_or_deleted"] == 1
+    assert result["application_notification_events_eligible_or_deleted"] == 1
 
     with main.sqlite3.connect(main.SQLITE_PATH) as conn:
         assert conn.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0] == 2
@@ -139,6 +145,7 @@ def test_retention_execution_removes_old_candidate_data_but_preserves_jobs_and_r
         assert conn.execute("SELECT COUNT(*) FROM candidate_details").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM candidate_report_tokens").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM candidate_followup_tokens").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM recruitment_notification_outbox").fetchone()[0] == 0
         assert conn.execute("SELECT id FROM jobs WHERE id=?", (job_id,)).fetchone()[0] == job_id
         assert conn.execute("SELECT id FROM recruiters WHERE id=?", (recruiter_id,)).fetchone()[0] == recruiter_id
         audit = conn.execute("SELECT applications_deleted,mode FROM data_retention_runs").fetchone()
