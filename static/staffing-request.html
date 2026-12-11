@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Share your technology hiring requirements with Tech Talent USA.">
+<meta name="theme-color" content="#102746">
+<title>Request Technology Talent | Tech Talent USA</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="header">
+<a class="brand" href="/"><span class="brand-mark">T</span><span>TECH TALENT <b>USA</b></span></a>
+<nav id="site-nav" aria-label="Main navigation">
+<a href="/">Home</a><a href="/about">About</a><a href="/services">Career Areas</a>
+<a href="/how-we-work">See How We Work</a><a href="/present-future">Present Future</a>
+<a class="nav-cta" href="/contact">Submit Profile <span aria-hidden="true">↗</span></a>
+</nav>
+<button class="menu" id="menu" aria-label="Open navigation menu" aria-controls="site-nav" aria-expanded="false">☰</button>
+</header>
+<main>
+<section class="contact section" style="padding-top:72px">
+<div class="contact-copy">
+<div class="section-label">FOR EMPLOYERS / REQUEST TALENT</div>
+<h1>Build your team with the <em>right technology talent.</em></h1>
+<p>Tell us about the role, skills and hiring timeline. Our recruiting team will review your requirement and contact you to discuss next steps.</p>
+<div class="contact-detail"><span>✉</span><div><small>EMAIL</small><a href="mailto:rakeshmanda888@gmail.com">rakeshmanda888@gmail.com</a></div></div>
+<div class="contact-detail"><span>☎</span><div><small>OFFICE</small><a href="tel:+12143854439">214-385-4439</a></div></div>
+</div>
+<form id="staffing-request-form" class="form" enctype="multipart/form-data">
+<div class="form-heading"><h2>Staffing Requirements</h2><p>Share the details of the position you need to fill.</p></div>
+<div class="form-grid">
+<label>Company name *<input name="company" required minlength="2" maxlength="160" autocomplete="organization" placeholder="Company / organization"></label>
+<label>Contact person *<input name="contact" required minlength="2" maxlength="120" autocomplete="name" placeholder="Full name"></label>
+<label>Business email *<input name="email" type="email" required maxlength="254" autocomplete="email" placeholder="name@company.com"></label>
+<label>Phone number *<input name="phone" type="tel" required minlength="7" maxlength="30" autocomplete="tel" placeholder="Business contact number"></label>
+<label>Job title / role *<input name="job_title" required minlength="2" maxlength="160" placeholder="e.g. Senior Java Developer"></label>
+<label>Number of positions *<input name="positions" type="number" required min="1" max="500" value="1"></label>
+<label>Work location *<input name="location" required minlength="2" maxlength="160" placeholder="City, State or Remote"></label>
+<label>Work arrangement<select name="work_arrangement"><option>Flexible</option><option>Remote</option><option>Hybrid</option><option>On-site</option></select></label>
+<label>Employment type<select name="employment_type"><option>Contract</option><option>W2</option><option>C2C</option><option>Contract-to-hire</option><option>Full-time</option></select></label>
+<label>Experience required<input name="experience" maxlength="80" placeholder="e.g. 5+ years"></label>
+<label class="wide">Required skills *<textarea name="skills" required minlength="2" maxlength="1000" rows="3" placeholder="Java, Spring Boot, AWS, Microservices..."></textarea></label>
+<label class="wide">Upload Job Description (PDF or DOCX)<input name="jd_file" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"><small class="privacy">Optional · PDF or DOCX · Maximum file size 10 MB</small></label>
+<label class="wide">Additional details<textarea name="message" rows="3" maxlength="3000" placeholder="Target start date, interview process, must-have requirements, or other context"></textarea></label>
+<label class="consent-row wide"><input type="checkbox" name="consent" value="true" required><span>I confirm that I am authorized to share this hiring requirement and agree that Tech Talent USA may contact me about it. *</span></label>
+</div>
+<div class="form-trap" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
+<button class="button primary submit" type="submit">Submit staffing request <span>→</span></button>
+<p class="form-status" id="staffing-status" role="status" aria-live="polite"></p>
+<small class="privacy">Your information is used to review this staffing request and contact you about the role. See our <a href="/privacy">Privacy Notice</a>.</small>
+</form>
+<section id="staffing-success" class="form" hidden role="status" aria-live="polite">
+<div class="registration-modal-icon" aria-hidden="true">✓</div>
+<h2>Thank you. Your staffing request has been received.</h2>
+<p>Our recruiting team will review the role details and contact you to discuss next steps.</p>
+<a class="button primary" href="/">Return to Tech Talent USA</a>
+</section>
+</section>
+</main>
+<footer><a class="brand footer-brand" href="/"><span class="brand-mark">T</span><span>TECH TALENT <b>USA</b></span></a><span>People. Technology. Possibilities.</span><span><a href="/privacy">Privacy</a> · © <span id="year"></span> Tech Talent USA</span></footer>
+<script src="/static/app.js"></script><script src="/static/staffing-request.js"></script>
+</body></html>
