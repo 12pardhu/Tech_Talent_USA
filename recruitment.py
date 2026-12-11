@@ -261,10 +261,11 @@ def token_digest(token: str) -> str:
         raise RuntimeError("RECRUITMENT_TOKEN_PEPPER must be configured with at least 32 characters.")
     return hmac.new(TOKEN_PEPPER.encode(), token.encode(), hashlib.sha256).hexdigest()
 
-def require_recruiter(authorization: Optional[str] = Header(default=None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Recruiter authentication required.")
-    token = authorization[7:].strip()
+def require_recruiter(request: Request, authorization: Optional[str] = Header(default=None)):
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:].strip()
+    else:
+        token = request.cookies.get("ttusa_recruiter_session", "")
     with connect() as conn:
         row = conn.execute(
             """SELECT r.id, r.email, r.role FROM recruiter_sessions s
@@ -384,14 +385,25 @@ async def recruiter_login(request: Request):
         expires = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
         conn.execute("INSERT INTO recruiter_sessions(token_hash,recruiter_id,expires_at) VALUES(?,?,?)",
                      (token_digest(token), row["id"], expires))
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "application/x-www-form-urlencoded":
+        from fastapi.responses import RedirectResponse
+        response = RedirectResponse(url="/recruiterworkspace", status_code=303)
+        response.set_cookie(
+            "ttusa_recruiter_session", token, max_age=8 * 60 * 60,
+            httponly=True, secure=True, samesite="strict", path="/",
+        )
+        return response
     return {"access_token": token, "token_type": "bearer", "expires_at": expires}
 
 @router.post("/logout")
-def recruiter_logout(user=Depends(require_recruiter), authorization: str = Header(...)):
-    token = authorization[7:].strip()
+def recruiter_logout(request: Request, user=Depends(require_recruiter), authorization: Optional[str] = Header(default=None)):
+    token = authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else request.cookies.get("ttusa_recruiter_session", "")
     with connect() as conn:
         conn.execute("DELETE FROM recruiter_sessions WHERE token_hash=?", (token_digest(token),))
-    return {"success": True}
+    from fastapi.responses import JSONResponse
+    response = JSONResponse({"success": True})
+    response.delete_cookie("ttusa_recruiter_session", path="/", secure=True, httponly=True, samesite="strict")
+    return response
 
 @router.post("/jobs/parse")
 async def parse_job_description(
