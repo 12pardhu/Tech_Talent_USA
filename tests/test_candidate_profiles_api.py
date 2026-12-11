@@ -11,6 +11,7 @@ def test_candidate_profiles_are_private_and_recruiter_downloadable(tmp_path, mon
     import main
     import recruitment
 
+    monkeypatch.setattr(main, "process_outbox_event", lambda outbox_id: True)
     monkeypatch.setattr(main, "DATABASE_URL", None)
     monkeypatch.setattr(main, "POOL", None)
     monkeypatch.setattr(main, "SQLITE_PATH", str(tmp_path / "enquiries.sqlite3"))
