@@ -1,0 +1,73 @@
+name: TTUSA CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python unit and API tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: .
+      RECRUITMENT_TOKEN_PEPPER: ci-only-test-pepper-0123456789abcdef0123456789
+      RECRUITMENT_DATABASE_PATH: /tmp/ttusa-recruitment.sqlite3
+      DATABASE_PATH: /tmp/ttusa-enquiries.sqlite3
+      RECRUITMENT_SETUP_KEY: ci-only-setup-key-0123456789abcdef
+      RATE_LIMIT_PEPPER: ci-only-rate-limit-pepper-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest httpx
+      - name: Compile Python modules
+        run: python -m compileall -q .
+      - name: Run unit and API tests
+        run: pytest -q --ignore=tests/e2e
+
+  browser-e2e:
+    name: Public browser smoke tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DATABASE_PATH: /tmp/ttusa-e2e-enquiries.sqlite3
+      RECRUITMENT_DATABASE_PATH: /tmp/ttusa-e2e-recruitment.sqlite3
+      RECRUITMENT_TOKEN_PEPPER: synthetic-e2e-token-pepper-0123456789abcdef
+      RECRUITMENT_SETUP_KEY: synthetic-e2e-setup-key-0123456789
+      RATE_LIMIT_PEPPER: synthetic-e2e-rate-limit-pepper-0123456789
+      PUBLIC_BASE_URL: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install browser test dependencies
+        run: pip install -r requirements-e2e.txt
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Start application
+        run: |
+          python -m uvicorn main:app --host 127.0.0.1 --port 8000 > ${{ runner.temp }}/ttusa-app.log 2>&1 &
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8000/health; then exit 0; fi
+            sleep 2
+          done
+          cat ${{ runner.temp }}/ttusa-app.log
+          exit 1
+      - name: Run browser tests
+        run: pytest -q tests/e2e

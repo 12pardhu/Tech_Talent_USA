@@ -1,4 +1,9 @@
 // Tech Talent USA — Phase 1 accessible interactions and candidate form UX.
+// Handle failed partner-logo images without inline event handlers.
+document.addEventListener("error",event=>{
+ const image=event.target;
+ if(image instanceof HTMLImageElement&&image.hasAttribute("data-hide-on-error"))image.style.display="none";
+},true);
 const cleanUrl=new URL(window.location.href);let removedTrackingParams=false;
 for(const key of [...cleanUrl.searchParams.keys()])if(/^utm_/i.test(key)||["gclid","fbclid","msclkid"].includes(key.toLowerCase())){cleanUrl.searchParams.delete(key);removedTrackingParams=true;}
 if(removedTrackingParams)window.history.replaceState({},document.title,cleanUrl.pathname+(cleanUrl.search?cleanUrl.search:"")+cleanUrl.hash);
@@ -34,15 +39,63 @@ if(form){
  const matchSelect=form.querySelector('select[name="match_job_id"]');
  if(matchSelect){fetch("/api/v1/recruitment/jobs").then(r=>r.ok?r.json():[]).then(jobs=>{jobs.forEach(job=>{const option=document.createElement("option");option.value=job.id;option.textContent=job.title+(job.location?" — "+job.location:"");matchSelect.append(option);});if(!jobs.length){const option=document.createElement("option");option.disabled=true;option.textContent="No published jobs available yet";matchSelect.append(option);}}).catch(()=>{});}
  matchSelect?.addEventListener("change",()=>resume?.setCustomValidity(""));
- form.addEventListener("submit",async e=>{e.preventDefault();if(matchSelect?.value&&!resume?.files?.length){resume.setCustomValidity("Upload your PDF or DOCX resume to receive a JD + Resume Match.");resume.reportValidity();return;}if(!form.reportValidity()||button.disabled)return;const original=button.innerHTML;button.disabled=true;button.setAttribute("aria-busy","true");button.textContent="Submitting securely…";status.textContent="Please wait while we send your profile.";status.className="form-status is-pending";
-  try{const profileResponse=await fetch("/api/enquiries",{method:"POST",body:new FormData(form),headers:{"Accept":"application/json"}});let profileResult={};try{profileResult=await profileResponse.json();}catch{}if(!profileResponse.ok)throw new Error(typeof profileResult.detail==="string"?profileResult.detail:"We could not submit your profile. Please try again.");
-   let matchResult=null,matchError="";const selectedJob=matchSelect?.value;
-   if(selectedJob){try{const matchData=new FormData();matchData.append("name",form.elements.name.value);matchData.append("email",form.elements.email.value);matchData.append("phone",form.elements.phone.value);matchData.append("consent","true");matchData.append("resume",resume.files[0]);matchData.append("website","");const matchResponse=await fetch("/api/v1/recruitment/jobs/"+encodeURIComponent(selectedJob)+"/applications",{method:"POST",body:matchData,headers:{"Accept":"application/json"}});let matchBody={};try{matchBody=await matchResponse.json();}catch{}if(!matchResponse.ok)throw new Error(matchBody.detail||"Resume matching is temporarily unavailable.");matchResult=matchBody;}catch(err){matchError=err.message||"Resume matching is temporarily unavailable.";}}
-   status.textContent=selectedJob?(matchResult?"Your profile was received and your resume match is ready. ":"Your profile was received. "+matchError+" "):"Thank you! Your profile has been received. Our team may contact you if a relevant opportunity comes up.";
-   if(matchResult?.report_token){const link=document.createElement("a");link.href="/candidate-report?token="+encodeURIComponent(matchResult.report_token);link.textContent="View your private resume match report";link.className="match-report-link";link.style.display="inline-block";link.style.marginTop="10px";link.style.fontWeight="700";status.append(document.createElement("br"),link);}
-   status.className="form-status is-success";const reportUrl=matchResult?.report_token?"/candidate-report?token="+encodeURIComponent(matchResult.report_token):null;const popupMessage=selectedJob?(matchResult?"Your profile has been received. Your resume match report is ready, ":"Your profile has been received, but resume matching could not be completed: "+matchError+""):"Your registration was successful.";showRegistrationPopup(popupMessage,reportUrl);form.reset();}
-  catch(err){status.textContent=err.message||"Something went wrong. Please try again, or contact us directly.";status.className="form-status is-error";}
-  finally{button.disabled=false;button.removeAttribute("aria-busy");button.innerHTML=original;}
+ form.addEventListener("submit",async e=>{
+  e.preventDefault();
+  const selectedJob=matchSelect?.value;
+  if(selectedJob&&!resume?.files?.length){resume.setCustomValidity("Upload your PDF or DOCX resume to apply for this role.");resume.reportValidity();return;}
+  if(!form.reportValidity()||button.disabled)return;
+  const original=button.innerHTML;
+  button.disabled=true;button.setAttribute("aria-busy","true");button.textContent="Submitting securely…";
+  status.textContent=selectedJob?"Submitting your application…":"Please wait while we send your profile.";
+  status.className="form-status is-pending";
+  try{
+   let matchResult=null,profileWarning="";
+   if(selectedJob){
+    const applicationData=new FormData(form);
+    applicationData.set("website","");
+    const applicationResponse=await fetch("/api/v1/recruitment/jobs/"+encodeURIComponent(selectedJob)+"/applications",{
+     method:"POST",body:applicationData,headers:{"Accept":"application/json"}
+    });
+    let applicationBody={};try{applicationBody=await applicationResponse.json();}catch{}
+    if(!applicationResponse.ok)throw new Error(applicationBody.detail||"We could not submit your application. Please refresh the jobs list and try again.");
+    matchResult=applicationBody;
+    // The job application is the primary transaction. Save the wider candidate
+    // profile afterwards; the backend suppresses generic emails for this path.
+    const profileResponse=await fetch("/api/enquiries",{
+     method:"POST",body:new FormData(form),headers:{"Accept":"application/json"}
+    });
+    if(!profileResponse.ok){
+     let profileBody={};try{profileBody=await profileResponse.json();}catch{}
+     profileWarning=typeof profileBody.detail==="string"?profileBody.detail:"Additional profile details could not be saved.";
+    }
+   }else{
+    const profileResponse=await fetch("/api/enquiries",{
+     method:"POST",body:new FormData(form),headers:{"Accept":"application/json"}
+    });
+    let profileBody={};try{profileBody=await profileResponse.json();}catch{}
+    if(!profileResponse.ok)throw new Error(typeof profileBody.detail==="string"?profileBody.detail:"We could not submit your profile. Please try again.");
+   }
+   const reportUrl=matchResult?.report_token?"/candidate-report?token="+encodeURIComponent(matchResult.report_token):null;
+   const popupMessage=selectedJob
+    ?(profileWarning
+      ?"Your application was submitted successfully. Your resume and application are saved, but some additional profile details could not be saved: "+profileWarning
+      :"Your application and candidate profile were submitted successfully. Your resume match report is ready.")
+    :"Your registration was successful. Your profile has been received.";
+   status.textContent=popupMessage;
+   status.className="form-status is-success";
+   if(reportUrl){
+    const link=document.createElement("a");link.href=reportUrl;link.textContent="View your private resume match report";
+    link.className="match-report-link";link.style.display="inline-block";link.style.marginTop="10px";link.style.fontWeight="700";
+    status.append(document.createElement("br"),link);
+   }
+   showRegistrationPopup(popupMessage,reportUrl);
+   form.reset();
+  }catch(err){
+   status.textContent=err.message||"Something went wrong. Please try again, or contact us directly.";
+   status.className="form-status is-error";
+  }finally{
+   button.disabled=false;button.removeAttribute("aria-busy");button.innerHTML=original;
+  }
  });
 }
 const reveal=document.querySelectorAll(".section,.stats,.hero-copy,.hero-art");

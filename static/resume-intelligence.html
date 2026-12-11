@@ -9,57 +9,36 @@
 <body>
 <header><a href="/" class="brand">TECH TALENT <b>USA</b></a><nav class="ri-header-nav"><a href="/recruiterworkspace">Recruiter Workspace</a><span>Resume Intelligence</span></nav></header>
 <main class="wrap ri-wrap">
-  <div class="ri-page-heading"><div><p class="ri-eyebrow">RECRUITER WORKSPACE</p><h1>Resume Intelligence</h1><p class="hint">Compare one candidate resume with one job description, review evidence and prepare a truthful JD-aligned draft.</p></div><a class="ri-back-link" href="/recruiterworkspace">← Back to workspace</a></div>
+  <div class="ri-page-heading"><div><p class="ri-eyebrow">RECRUITER WORKSPACE</p><h1>Resume Intelligence</h1><p class="hint">Upload a resume and job description to find skill gaps and prepare an editable, JD-aligned resume draft.</p></div><a class="ri-back-link" href="/recruiterworkspace">← Back to workspace</a></div>
   <div id="ri-auth-message" class="panel ri-auth-message" hidden>Your recruiter session is not active. <a href="/recruiterworkspace">Sign in to the recruiter workspace</a> and reopen Resume Intelligence.</div>
   <section id="ri-app">
-    <div class="ri-step-grid">
-      <article class="ri-step"><span>01</span><div><strong>Job description</strong><small>Paste text or upload PDF/DOCX</small></div></article>
-      <article class="ri-step"><span>02</span><div><strong>Candidate resume</strong><small>One candidate · PDF/DOCX</small></div></article>
-      <article class="ri-step"><span>03</span><div><strong>Review & prepare</strong><small>Evidence first · approval required</small></div></article>
-    </div>
     <section class="panel ri-panel">
-      <div class="ri-section-title"><div><p class="ri-eyebrow">INPUTS</p><h2>Requirement and candidate</h2><p class="hint">The original resume is not modified or stored by this analysis request.</p></div></div>
+      <div class="ri-section-title"><div><p class="ri-eyebrow">START HERE</p><h2>Upload your files</h2><p class="hint">Add one candidate resume and the job description. PDF and DOCX are supported.</p></div></div>
       <form id="ri-form">
-        <div class="ri-field">
-          <label for="ri-jd-file">Upload job description <span class="ri-optional">Optional</span></label>
-          <input id="ri-jd-file" type="file" accept=".pdf,.docx">
-          <small id="ri-jd-status" class="hint">PDF or DOCX · Maximum 5 MB</small>
+        <div class="ri-upload-grid">
+          <div class="ri-field"><label for="ri-resume">Candidate resume</label><input id="ri-resume" type="file" accept=".pdf,.docx" required><small id="ri-resume-status" class="hint">PDF or DOCX · Maximum 5 MB</small></div>
+          <div class="ri-field"><label for="ri-jd-file">Job description file</label><input id="ri-jd-file" type="file" accept=".pdf,.docx"><small id="ri-jd-status" class="hint">Upload PDF/DOCX, or paste the JD below.</small></div>
         </div>
-        <div class="ri-field">
-          <label for="ri-jd-text">Job description <span class="ri-required">Required</span></label>
-          <textarea id="ri-jd-text" rows="8" minlength="20" maxlength="30000" placeholder="Paste the vendor/client job description here, or upload a PDF/DOCX above…" required></textarea>
-          <small class="hint">Review the extracted text before analysis.</small>
-        </div>
-        <div class="ri-field">
-          <label for="ri-skills">Required skills <span class="ri-optional">Optional</span></label>
-          <input id="ri-skills" type="text" placeholder="Java, Spring Boot, Microservices, AWS">
-          <small class="hint">Comma-separated. If blank, recognized technologies are suggested from the JD.</small>
-        </div>
-        <div class="ri-field">
-          <label for="ri-resume">Candidate resume <span class="ri-required">Required</span></label>
-          <input id="ri-resume" type="file" accept=".pdf,.docx" required>
-          <small id="ri-resume-status" class="hint">PDF or DOCX · Maximum 5 MB · Text-based documents only</small>
-        </div>
-        <div class="ri-form-footer"><p class="hint">Files are processed for this request and are not saved to a candidate record in this first release.</p><button id="ri-analyze" type="submit">Analyze resume</button></div>
+        <div class="ri-field"><label for="ri-jd-text">Job description</label><textarea id="ri-jd-text" rows="8" minlength="20" maxlength="30000" placeholder="Paste the job description here, or upload a PDF/DOCX above…" required></textarea></div>
+        <div class="ri-form-footer"><span class="hint">Your files are processed for this analysis and are not saved to a candidate record.</span><button id="ri-analyze" type="submit">Find missing skills</button></div>
         <p id="ri-message" class="message" role="status" aria-live="polite"></p>
       </form>
     </section>
     <section id="ri-results" class="panel ri-panel" hidden>
-      <div class="ri-section-title"><div><p class="ri-eyebrow">ANALYSIS</p><h2>JD-to-resume evidence</h2><p class="hint">Coverage is advisory keyword evidence, not a hiring recommendation or proof of proficiency.</p></div><span class="ri-score" id="ri-score">—</span></div>
+      <div class="ri-section-title"><div><p class="ri-eyebrow">RESULTS</p><h2>Skills to address</h2><p class="hint">Review the gaps, then prepare the resume draft below.</p></div><span class="ri-score" id="ri-score">—</span></div>
       <div class="ri-metric-grid" id="ri-metrics"></div>
-      <div class="ri-results-grid">
-        <div><h3>Required skill evidence</h3><div id="ri-skills" class="ri-skill-list"></div></div>
-        <div><h3>Relevant existing resume lines</h3><div id="ri-evidence" class="ri-evidence-list"></div></div>
+      <div id="ri-missing" class="ri-missing"></div>
+      <div class="ri-draft-workspace">
+        <div><p class="ri-eyebrow">EDIT YOUR RESUME</p><h2>Updated resume draft</h2><p class="hint">The draft starts with the candidate’s existing resume content, prioritizing relevant lines. Add only details the candidate confirms are accurate.</p></div>
+        <label for="ri-confirmed-details">Candidate-confirmed details for missing skills <span class="ri-optional">Optional</span></label>
+        <textarea id="ri-confirmed-details" rows="4" placeholder="Add real project/task details the candidate confirms for the missing skills. One bullet per line."></textarea>
+        <button id="ri-add-details" type="button" class="ri-secondary">Add confirmed details to draft</button>
+        <label for="ri-draft-text">Resume draft preview <span class="ri-required">Editable</span></label>
+        <textarea id="ri-draft-text" class="ri-draft-text" rows="22" spellcheck="true"></textarea>
+        <div class="ri-export-row"><button id="ri-download" type="button">Download updated resume (DOCX)</button><span id="ri-export-status" class="hint">Review and edit the draft before downloading.</span></div>
       </div>
-      <div class="ri-notice"><strong>Integrity safeguard</strong><p id="ri-draft-note"></p><p id="ri-engine-note" class="hint"></p></div>
-      <div class="ri-approval">
-        <div><strong>Candidate confirmation</strong><p class="hint">Only check this after the candidate has reviewed and explicitly approved the resume content through your normal process.</p></div>
-        <label class="ri-approval-check"><input id="ri-candidate-approved" type="checkbox"> Candidate has reviewed and approved the draft content</label>
-      </div>
-      <div class="ri-export-row"><button id="ri-download" disabled>Generate DOCX review draft</button><span id="ri-export-status" class="hint">Candidate approval confirmation is required before export.</span></div>
     </section>
-    <p class="ri-footnote">First release: deterministic, explainable keyword and alias matching. No external generative-AI service is connected. Skills not found are marked “Not identified”, not assumed absent. Always verify claims with the candidate.</p>
   </section>
 </main>
-<script src="/static/resume-intelligence.js"></script>
+<script src="/static/resume-intelligence.js?v=20261211-cookie-auth1"></script>
 </body></html>

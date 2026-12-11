@@ -44,6 +44,9 @@ def test_postgres_schema_uses_postgres_binary_and_identity_types(monkeypatch):
     assert "resume_bytes BYTEA NOT NULL" in schema
     assert "AUTOINCREMENT" not in schema
     assert " BLOB " not in schema
+    assert "CREATE TABLE IF NOT EXISTS recruitment_notification_outbox" in schema
+    assert "application_id BIGINT NOT NULL REFERENCES applications(id) ON DELETE CASCADE" in schema
+    assert "UNIQUE(application_id,event_type)" in schema
 
 
 def test_postgres_row_compatibility_supports_named_and_numeric_indexes():
