@@ -142,7 +142,7 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _restoreSession() async {
     final value = await Api.token;
-    if (mounted) setState(() => recruiterToken = value);
+    if (mounted) setState(() { recruiterToken = value; recruiterMode = value != null; });
   }
 
   void _onLogin(String token) {
