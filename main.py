@@ -145,6 +145,15 @@ async def add_security_headers(request: Request, call_next):
         "img-src 'self' data: https:; connect-src 'self'; upgrade-insecure-requests"
     )
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    sensitive_api = request.url.path.startswith("/api/v1/recruitment")
+    sensitive_page = request.url.path in {"/application", "/candidate-details", "/candidate-report"}
+    if sensitive_api or sensitive_page:
+        response.headers["Cache-Control"] = "private, no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if sensitive_page:
+        response.headers["Referrer-Policy"] = "no-referrer"
     return response
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
