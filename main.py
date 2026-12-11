@@ -22,6 +22,9 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 SQLITE_PATH = os.getenv("DATABASE_PATH", str(ROOT / "local_enquiries.db"))
 POOL = None
 logger = logging.getLogger("tech_talent_usa")
+# Uvicorn's default access formatter logs the raw request target, including query strings.
+# Disable it and emit route-template-only request logs below.
+logging.getLogger("uvicorn.access").disabled = True
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS enquiries (
@@ -231,6 +234,29 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Tech Talent USA", lifespan=lifespan)
 app.include_router(recruitment_router)
+
+@app.middleware("http")
+async def safe_request_logging(request: Request, call_next):
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        route = request.scope.get("route")
+        route_template = getattr(route, "path", "/unmatched")
+        logger.exception(
+            "http_request_failed method=%s route=%s",
+            request.method, route_template,
+        )
+        raise
+    route = request.scope.get("route")
+    route_template = getattr(route, "path", "/unmatched")
+    duration_ms = round((time.perf_counter() - started) * 1000)
+    logger.info(
+        "http_request method=%s route=%s status=%s duration_ms=%s",
+        request.method, route_template, response.status_code, duration_ms,
+    )
+    return response
+
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
