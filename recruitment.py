@@ -67,6 +67,18 @@ CREATE TABLE IF NOT EXISTS candidate_report_tokens (
  token_hash TEXT PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
  expires_at TEXT NOT NULL, revoked_at TEXT
 );
+CREATE TABLE IF NOT EXISTS candidate_followup_tokens (
+ token_hash TEXT PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
+ expires_at TEXT NOT NULL, submitted_at TEXT
+);
+CREATE TABLE IF NOT EXISTS candidate_details (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, application_id INTEGER NOT NULL UNIQUE REFERENCES applications(id),
+ candidate_name TEXT NOT NULL, contact TEXT NOT NULL DEFAULT '', whatsapp_number TEXT NOT NULL DEFAULT '',
+ email TEXT NOT NULL, technology TEXT NOT NULL DEFAULT '', linkedin TEXT NOT NULL DEFAULT '',
+ dob TEXT NOT NULL DEFAULT '', current_location TEXT NOT NULL DEFAULT '', current_visa TEXT NOT NULL DEFAULT '',
+ us_entry_date TEXT NOT NULL DEFAULT '', entry_visa TEXT NOT NULL DEFAULT '',
+ updated_resume_name TEXT NOT NULL, updated_resume_bytes BLOB NOT NULL, submitted_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS recruitment_audit (
  id INTEGER PRIMARY KEY AUTOINCREMENT, recruiter_id INTEGER, action TEXT NOT NULL,
  target_type TEXT NOT NULL, target_id INTEGER, created_at TEXT NOT NULL
@@ -165,6 +177,18 @@ def init_recruitment_store():
                 if statement.strip():
                     conn.execute(statement)
             conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_text TEXT NOT NULL DEFAULT ''")
+            conn.execute("""CREATE TABLE IF NOT EXISTS candidate_followup_tokens (
+                token_hash TEXT PRIMARY KEY, application_id BIGINT NOT NULL REFERENCES applications(id),
+                expires_at TEXT NOT NULL, submitted_at TEXT
+            )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS candidate_details (
+                id BIGSERIAL PRIMARY KEY, application_id BIGINT NOT NULL UNIQUE REFERENCES applications(id),
+                candidate_name TEXT NOT NULL, contact TEXT NOT NULL DEFAULT '', whatsapp_number TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL, technology TEXT NOT NULL DEFAULT '', linkedin TEXT NOT NULL DEFAULT '',
+                dob TEXT NOT NULL DEFAULT '', current_location TEXT NOT NULL DEFAULT '', current_visa TEXT NOT NULL DEFAULT '',
+                us_entry_date TEXT NOT NULL DEFAULT '', entry_visa TEXT NOT NULL DEFAULT '',
+                updated_resume_name TEXT NOT NULL, updated_resume_bytes BYTEA NOT NULL, submitted_at TEXT NOT NULL
+            )""")
             for column in ("work_arrangement", "employment_type", "work_authorization", "experience"):
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
                 conn.execute(f"ALTER TABLE job_versions ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
@@ -182,6 +206,18 @@ def init_recruitment_store():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
         conn.executescript(SCHEMA)
+        conn.execute("""CREATE TABLE IF NOT EXISTS candidate_followup_tokens (
+            token_hash TEXT PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
+            expires_at TEXT NOT NULL, submitted_at TEXT
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS candidate_details (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, application_id INTEGER NOT NULL UNIQUE REFERENCES applications(id),
+            candidate_name TEXT NOT NULL, contact TEXT NOT NULL DEFAULT '', whatsapp_number TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL, technology TEXT NOT NULL DEFAULT '', linkedin TEXT NOT NULL DEFAULT '',
+            dob TEXT NOT NULL DEFAULT '', current_location TEXT NOT NULL DEFAULT '', current_visa TEXT NOT NULL DEFAULT '',
+            us_entry_date TEXT NOT NULL DEFAULT '', entry_visa TEXT NOT NULL DEFAULT '',
+            updated_resume_name TEXT NOT NULL, updated_resume_bytes BLOB NOT NULL, submitted_at TEXT NOT NULL
+        )""")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)").fetchall()}
         if "resume_text" not in columns:
             conn.execute("ALTER TABLE applications ADD COLUMN resume_text TEXT NOT NULL DEFAULT ''")
@@ -586,7 +622,7 @@ async def apply_to_job(
 
     with connect() as conn:
         job = conn.execute(
-            "SELECT id,skills FROM jobs WHERE id=? AND status='published'", (job_id,)
+            "SELECT id,title,location,skills FROM jobs WHERE id=? AND status='published'", (job_id,)
         ).fetchone()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -619,6 +655,9 @@ async def apply_to_job(
     if len(APPLICATION_ATTEMPTS) > 2000:
         APPLICATION_ATTEMPTS.clear()
 
+    followup_token = secrets.token_urlsafe(36)
+    followup_digest = token_digest(followup_token)
+    followup_expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
     with connect() as conn:
         cur = conn.execute(
             """INSERT INTO applications(job_id,name,email,phone,resume_name,resume_bytes,resume_sha256,
@@ -633,11 +672,163 @@ async def apply_to_job(
             "INSERT INTO candidate_report_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
             (report_digest, app_id, expires),
         )
+        conn.execute(
+            "INSERT INTO candidate_followup_tokens(token_hash,application_id,expires_at) VALUES(?,?,?)",
+            (followup_digest, app_id, followup_expires),
+        )
+    email_sent = send_application_followup_email(candidate_name, email, job["title"], followup_token)
     return {
         "success": True, "application_id": app_id, "report_token": report_token,
+        "followup_email_sent": email_sent,
         "report_expires_at": expires,
         "message": "Application received. Keep your private report link safe."
     }
+
+
+def send_application_followup_email(candidate_name: str, candidate_email: str, job_title: str, token: str) -> bool:
+    """Send a role-specific acknowledgement with a secure candidate-details link."""
+    import html, json
+    from urllib.request import Request as UrlRequest, urlopen
+    from urllib.error import HTTPError, URLError
+    api_key = os.getenv("RESEND_API_KEY")
+    if not api_key:
+        logger.error("Application acknowledgement skipped: RESEND_API_KEY is not configured")
+        return False
+    base_url = os.getenv("PUBLIC_BASE_URL", "https://techtalentusa.com").rstrip("/")
+    details_url = base_url + "/candidate-details?token=" + token
+    safe_name, safe_role, safe_url = html.escape(candidate_name), html.escape(job_title), html.escape(details_url, quote=True)
+    fields = ["Name", "Contact", "WhatsApp Number", "E-mail", "Technology", "LinkedIn",
+              "DOB (DD/MM/YYYY)", "Current location", "Current visa",
+              "When you entered the US", "On which visa you entered"]
+    field_list = "".join(f"<li style='padding:5px 0'>{html.escape(label)}</li>" for label in fields)
+    body = {
+        "from": os.getenv("RESEND_FROM", "Tech Talent USA <onboarding@resend.dev>"),
+        "to": [candidate_email],
+        "reply_to": os.getenv("CONTACT_EMAIL", "info@techtalentusa.com"),
+        "subject": f"Thank you for applying — {job_title} | Tech Talent USA",
+        "text": (f"Hi {candidate_name},\n\nThank you for applying for {job_title} at Tech Talent USA. "
+                 "We have received your application and resume.\n\nFor the next steps, please share the following details "
+                 f"and upload your updated resume using this secure link: {details_url}\n\n"
+                 + "\n".join(fields) + "\n\nThank you,\nTech Talent USA Recruiting Team\ninfo@techtalentusa.com"),
+        "html": f"""<!doctype html><html><body style="margin:0;padding:24px;background:#f3f6fa;font-family:Arial,sans-serif;color:#172033">
+        <table role="presentation" width="100%" style="max-width:640px;margin:auto;background:white;border:1px solid #e5eaf1;border-radius:12px">
+        <tr><td style="padding:26px 30px;background:#10243a;color:white"><div style="font-size:12px;letter-spacing:2px;color:#b9d4f2;font-weight:bold">TECH TALENT USA</div><h2 style="margin:10px 0 0">Thank you for applying!</h2></td></tr>
+        <tr><td style="padding:28px 30px"><p>Hi {safe_name},</p><p>Thank you for applying for <strong>{safe_role}</strong> at Tech Talent USA. We have successfully received your application and resume.</p>
+        <p>To help us proceed with the next steps, please share the details below along with your latest updated resume:</p>
+        <ul style="line-height:1.55">{field_list}</ul>
+        <p style="margin:24px 0"><a href="{safe_url}" style="background:#1769aa;color:white;text-decoration:none;padding:13px 20px;border-radius:7px;display:inline-block;font-weight:bold">Submit your details & updated resume</a></p>
+        <p style="font-size:12px;color:#667085">This secure link is unique to your application and expires in 30 days. Your information will be used for recruitment follow-up.</p>
+        <p>Best regards,<br><strong>Tech Talent USA Recruiting Team</strong><br><a href="mailto:info@techtalentusa.com">info@techtalentusa.com</a></p></td></tr></table></body></html>"""
+    }
+    try:
+        request = UrlRequest("https://api.resend.com/emails", data=json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
+        with urlopen(request, timeout=20) as response:
+            result = json.loads(response.read().decode())
+            logger.info("Application acknowledgement accepted by Resend; message_id=%s", result.get("id"))
+        return True
+    except (HTTPError, URLError, TimeoutError, OSError):
+        logger.exception("Application acknowledgement email failed")
+        return False
+
+@router.get("/candidate-followup/{token}")
+def candidate_followup_info(token: str):
+    with connect() as conn:
+        row = conn.execute("""SELECT a.name,j.title,t.expires_at,t.submitted_at
+            FROM candidate_followup_tokens t JOIN applications a ON a.id=t.application_id
+            JOIN jobs j ON j.id=a.job_id WHERE t.token_hash=?""", (token_digest(token),)).fetchone()
+    if not row or row["expires_at"] <= now_iso():
+        raise HTTPException(status_code=404, detail="This application link is invalid or expired.")
+    if row["submitted_at"]:
+        raise HTTPException(status_code=409, detail="Your details have already been submitted. Please contact our recruiting team if you need to update them.")
+    return {"candidate_name": row["name"], "job_title": row["title"]}
+
+@router.post("/candidate-followup/{token}")
+async def submit_candidate_followup(
+    token: str,
+    candidate_name: str = Form(..., min_length=2, max_length=120),
+    contact: str = Form(..., max_length=40),
+    whatsapp_number: str = Form("", max_length=40),
+    email: str = Form(..., min_length=5, max_length=254),
+    technology: str = Form(..., min_length=2, max_length=500),
+    linkedin: str = Form("", max_length=500),
+    dob: str = Form(..., max_length=10),
+    current_location: str = Form(..., max_length=160),
+    current_visa: str = Form(..., max_length=120),
+    us_entry_date: str = Form(..., max_length=10),
+    entry_visa: str = Form(..., max_length=120),
+    updated_resume: UploadFile = File(...),
+):
+    import io, zipfile
+    email = email.strip().lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    for value, label in ((dob,"DOB"),(us_entry_date,"US entry date")):
+        try: datetime.strptime(value, "%d/%m/%Y")
+        except ValueError: raise HTTPException(status_code=422, detail=f"{label} must use DD/MM/YYYY.")
+    if linkedin and not re.match(r"^https?://", linkedin, re.I):
+        raise HTTPException(status_code=422, detail="LinkedIn must be a valid http(s) URL.")
+    filename = Path(updated_resume.filename or "").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=400, detail="Updated resume must be PDF or DOCX.")
+    data = await updated_resume.read(MAX_RESUME_BYTES + 1)
+    if not data or len(data) > MAX_RESUME_BYTES:
+        raise HTTPException(status_code=413, detail="Updated resume must be non-empty and 5 MB or smaller.")
+    if not (data.startswith(b"%PDF-") if suffix == ".pdf" else data.startswith(b"PK\x03\x04")):
+        raise HTTPException(status_code=400, detail="Resume file signature does not match the selected document type.")
+    if suffix == ".docx":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names=set(archive.namelist())
+                if "[Content_Types].xml" not in names or "word/document.xml" not in names or len(names)>2000 or sum(x.file_size for x in archive.infolist())>25*1024*1024 or archive.testzip() is not None:
+                    raise ValueError()
+        except (zipfile.BadZipFile, ValueError):
+            raise HTTPException(status_code=400, detail="The uploaded DOCX is invalid or unsafe.")
+    with connect() as conn:
+        row = conn.execute("SELECT application_id,expires_at,submitted_at FROM candidate_followup_tokens WHERE token_hash=?", (token_digest(token),)).fetchone()
+        if not row or row["expires_at"] <= now_iso():
+            raise HTTPException(status_code=404, detail="This application link is invalid or expired.")
+        if row["submitted_at"]:
+            raise HTTPException(status_code=409, detail="Details have already been submitted.")
+        conn.execute("""INSERT INTO candidate_details(application_id,candidate_name,contact,whatsapp_number,email,technology,linkedin,dob,current_location,current_visa,us_entry_date,entry_visa,updated_resume_name,updated_resume_bytes,submitted_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (row["application_id"],candidate_name.strip(),contact.strip(),whatsapp_number.strip(),email,technology.strip(),linkedin.strip(),dob,current_location.strip(),current_visa.strip(),us_entry_date,entry_visa.strip(),filename,data,now_iso()))
+        conn.execute("UPDATE candidate_followup_tokens SET submitted_at=? WHERE token_hash=?", (now_iso(), token_digest(token)))
+    return {"success": True, "message": "Thank you. Your details and updated resume have been submitted successfully."}
+
+@router.get("/recruiter/candidate-details")
+def recruiter_candidate_details(user=Depends(require_recruiter)):
+    with connect() as conn:
+        rows=conn.execute("""SELECT d.application_id,d.candidate_name,d.contact,d.whatsapp_number,d.email,d.technology,d.linkedin,d.dob,d.current_location,d.current_visa,d.us_entry_date,d.entry_visa,d.updated_resume_name,d.submitted_at,j.id AS job_id,j.title AS job_title,a.status
+            FROM candidate_details d JOIN applications a ON a.id=d.application_id JOIN jobs j ON j.id=a.job_id
+            WHERE j.created_by=? ORDER BY d.submitted_at DESC""",(user["id"],)).fetchall()
+    return [dict(row) for row in rows]
+
+@router.get("/recruiter/candidate-details/export.xlsx")
+def export_candidate_details_xlsx(user=Depends(require_recruiter)):
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from fastapi.responses import StreamingResponse
+    with connect() as conn:
+        rows=conn.execute("""SELECT d.application_id,d.candidate_name,d.contact,d.whatsapp_number,d.email,d.technology,d.linkedin,d.dob,d.current_location,d.current_visa,d.us_entry_date,d.entry_visa,d.updated_resume_name,d.submitted_at,j.id AS job_id,j.title AS job_title,a.status
+            FROM candidate_details d JOIN applications a ON a.id=d.application_id JOIN jobs j ON j.id=a.job_id
+            WHERE j.created_by=? ORDER BY d.submitted_at DESC""",(user["id"],)).fetchall()
+    wb=Workbook(); ws=wb.active; ws.title="Candidate Details"
+    headers=["Application ID","Candidate Name","Contact","WhatsApp Number","Email","Technology","LinkedIn","DOB","Current Location","Current Visa","US Entry Date","Entry Visa","Updated Resume File","Submitted At (UTC)","Job ID","Job Title","Application Status"]
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font=Font(bold=True,color="FFFFFF");cell.fill=PatternFill("solid",fgColor="17365D");cell.alignment=Alignment(wrap_text=True)
+    for row in rows:
+        values=[row.get(k) for k in ("application_id","candidate_name","contact","whatsapp_number","email","technology","linkedin","dob","current_location","current_visa","us_entry_date","entry_visa","updated_resume_name","submitted_at","job_id","job_title","status")]
+        ws.append([str(v) if v is not None else "" for v in values])
+    ws.freeze_panes="A2";ws.auto_filter.ref=ws.dimensions
+    for col in ws.columns:
+        letter=col[0].column_letter; ws.column_dimensions[letter].width=min(max(max(len(str(c.value or "")) for c in col)+2,14),34)
+    out=io.BytesIO();wb.save(out);out.seek(0)
+    return StreamingResponse(out,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":'attachment; filename="tech-talent-usa-candidate-details.xlsx"',"Cache-Control":"private, no-store"})
 
 @router.get("/candidate-report/{token}")
 def candidate_report(token: str):
