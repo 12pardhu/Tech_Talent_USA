@@ -15,7 +15,10 @@ const ink = Color(0xFF172B45);
 const muted = Color(0xFF64748B);
 const line = Color(0xFFE5EBF2);
 
-void main() {\n  WidgetsFlutterBinding.ensureInitialized();\n  runApp(const TechTalentUSAApp());\n}
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const TechTalentUSAApp());
+}
 
 class TechTalentUSAApp extends StatelessWidget {
   const TechTalentUSAApp({super.key});
@@ -62,7 +65,11 @@ class TechTalentUSAApp extends StatelessWidget {
 }
 
 class Api {
-  static final storage = Platform.isMacOS\n      ? const FlutterSecureStorage(\n          mOptions: MacOsOptions(usesDataProtectionKeychain: false),\n        )\n      : const FlutterSecureStorage();
+  static final storage = Platform.isMacOS
+      ? const FlutterSecureStorage(
+          mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+        )
+      : const FlutterSecureStorage();
   static Future<String?> get token => storage.read(key: 'ttusa_recruiter_token');
 
   static Map<String, String> headers({String? bearer}) => {
@@ -653,7 +660,9 @@ class ApplicationCard extends StatelessWidget {
     child: ListTile(
       leading: const CircleAvatar(backgroundColor: Color(0xFFEAF1F8), child: Icon(Icons.person_outline, color: navy)),
       title: Text(item['name']?.toString() ?? item['candidate_name']?.toString() ?? 'Candidate'),
-      subtitle: Text('${item['email'] ?? ''}\n${item['title'] ?? ''}\nStatus: ${item['status'] ?? 'received'}'),
+      subtitle: Text('${item['email'] ?? ''}
+${item['title'] ?? ''}
+Status: ${item['status'] ?? 'received'}'),
       isThreeLine: true,
     ),
   );
