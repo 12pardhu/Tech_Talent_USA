@@ -76,17 +76,38 @@ def test_application_ack_worker_sends_and_marks_outbox_sent(tmp_path, monkeypatc
              "2026-01-01T00:00:00+00:00"),
         ).fetchone()[0]
 
+    import re
     sent = []
-    sender = lambda body, key: (sent.append((body, key)) is None, "provider-123", None)
+    responses = iter([
+        (False, None, "resend_http_403"),
+        (True, "provider-123", None),
+    ])
+
+    def sender(body, key):
+        sent.append((body, key))
+        return next(responses)
+
+    worker_module = __import__("recruitment_notifications")
     monkeypatch.setattr(notifications, "_send_resend_email", sender)
-    monkeypatch.setattr(__import__("recruitment_notifications"), "_send_resend_email", sender)
+    monkeypatch.setattr(worker_module, "_send_resend_email", sender)
+    assert notifications.process_application_notification(outbox_id) is False
+    with recruitment.connect() as conn:
+        conn.execute(
+            "UPDATE recruitment_notification_outbox SET next_attempt_at=? WHERE id=?",
+            ("2000-01-01T00:00:00+00:00", outbox_id),
+        )
     assert notifications.process_application_notification(outbox_id) is True
-    assert len(sent) == 1
+    assert len(sent) == 2
     assert sent[0][0]["to"] == ["candidate@example.com"]
     assert sent[0][1] == f"ttusa-application-outbox-{outbox_id}"
+    assert sent[1][1] == sent[0][1]
+    first_token = re.search(r"token=([A-Za-z0-9_-]+)", sent[0][0]["text"]).group(1)
+    retry_token = re.search(r"token=([A-Za-z0-9_-]+)", sent[1][0]["text"]).group(1)
+    assert first_token == retry_token
+    assert sent[0][0] == sent[1][0]
     with recruitment.connect() as conn:
         state = conn.execute(
-            "SELECT status,provider_message_id FROM recruitment_notification_outbox WHERE id=?",
+            "SELECT status,provider_message_id,attempts FROM recruitment_notification_outbox WHERE id=?",
             (outbox_id,),
         ).fetchone()
         followups = conn.execute(
@@ -95,6 +116,7 @@ def test_application_ack_worker_sends_and_marks_outbox_sent(tmp_path, monkeypatc
         ).fetchone()[0]
     assert state[0] == "sent"
     assert state[1] == "provider-123"
+    assert state[2] == 2
     assert followups == 1
 
 
